@@ -67,6 +67,7 @@ use super::time::Timestamp;
 use super::time::seconds;
 use super::tuning::OVERLOAD_SAME_ACCOUNT_RETRY_LIMIT;
 use super::tuning::TRANSPORT_SAME_ACCOUNT_RETRY_LIMIT;
+use super::upstream_busy::upstream_busy_code;
 use crate::transport::WebSocketRefusal;
 use bytes::Bytes;
 use codex_http_client::ChatGptRoutingAffinity;
@@ -77,6 +78,7 @@ use http::StatusCode;
 use serde_json::Map;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -188,6 +190,9 @@ struct WsResponse {
     upstream_spoke: AtomicBool,
     /// The key's slot while this response runs (client_limit.rs).
     permit: Mutex<Option<super::client_limit::Permit>>,
+    /// This request's pass through the upstream busy gate; when it is the
+    /// probe, the relay's verdict settles it (upstream_busy.rs).
+    busy_ticket: Mutex<Option<super::upstream_busy::Ticket>>,
     /// The fields below belong to the upstream relay. buffered holds the
     /// lifecycle preamble Codex has not been shown yet.
     state: Mutex<ResponseState>,
@@ -528,13 +533,20 @@ where
             }
         })
     };
+    // Messages that arrived while a request was held at the busy gate.
+    let mut pending: VecDeque<Message> = VecDeque::new();
     loop {
-        let next = tokio::select! {
-            next = client.next() => next,
-            () = session.closed.cancelled() => None,
-        };
-        let Some(Ok(message)) = next else {
-            break;
+        let message = if let Some(message) = pending.pop_front() {
+            message
+        } else {
+            let next = tokio::select! {
+                next = client.next() => next,
+                () = session.closed.cancelled() => None,
+            };
+            let Some(Ok(message)) = next else {
+                break;
+            };
+            message
         };
         let frame = match message {
             Message::Close(_) => break,
@@ -550,7 +562,12 @@ where
             if !gate_response_create(session, &payload) {
                 break;
             }
-            if !start_response(session, text.clone(), payload).await {
+            let Some(ticket) =
+                wait_upstream_ready(session, &payload, &mut client, &mut pending).await
+            else {
+                break;
+            };
+            if !start_response(session, text.clone(), payload, ticket).await {
                 break;
             }
             continue;
@@ -564,6 +581,55 @@ where
     }
     pings.abort();
     shutdown(session);
+}
+
+/// Holds a response.create while upstream is busy for its model
+/// (upstream_busy.rs, SPEC.md 9.8.1). Codex's socket stays open meanwhile:
+/// the pool's pings keep the path alive and the client's own messages are
+/// still read, so a close ends the wait and anything else is kept for after
+/// it. None when the client went away.
+async fn wait_upstream_ready<S>(
+    session: &Arc<Session>,
+    payload: &Map<String, Value>,
+    client: &mut S,
+    pending: &mut VecDeque<Message>,
+) -> Option<super::upstream_busy::Ticket>
+where
+    S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    let (_, model, _) = ws_request_model(&session.app, payload);
+    let gate = session.app.upstream_busy.clone();
+    let wait = gate.wait_ready(&model, session.closed.cancelled());
+    tokio::pin!(wait);
+    loop {
+        tokio::select! {
+            ticket = &mut wait => return ticket,
+            next = client.next() => match next {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
+                Some(Ok(message)) => pending.push_back(message),
+            },
+        }
+    }
+}
+
+/// The model a response.create is served by: the requested one (else the
+/// pool's default), its reasoning-tier suffix split off, and the pool's alias
+/// applied. Returns the requested name, the model and the tier. The busy gate
+/// and start_response must agree on it, so both read it here.
+fn ws_request_model(app: &App, payload: &Map<String, Value>) -> (String, String, String) {
+    let mut requested = payload
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if requested.is_empty() {
+        requested = app.read().config.default_model.clone();
+    }
+    let (mut model, tier) = parse_model(&requested);
+    if let Some(alias) = app.read().config.model_aliases().get(&model) {
+        model.clone_from(alias);
+    }
+    (requested, model, tier)
 }
 
 /// Checks a response.create message as Codex writes it (codex_request.rs).
@@ -609,6 +675,7 @@ async fn start_response(
     session: &Arc<Session>,
     mut message: Bytes,
     mut payload: Map<String, Value>,
+    busy_ticket: super::upstream_busy::Ticket,
 ) -> bool {
     let app = &session.app;
     // The owner may turn the upstream switch off while a socket is open; the
@@ -645,18 +712,7 @@ async fn start_response(
             return false;
         }
     };
-    let mut requested = payload
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    if requested.is_empty() {
-        requested = app.read().config.default_model.clone();
-    }
-    let (mut model, tier) = parse_model(&requested);
-    if let Some(alias) = app.read().config.model_aliases().get(&model) {
-        model.clone_from(alias);
-    }
+    let (requested, model, tier) = ws_request_model(app, &payload);
     // Only a model suffix or alias changes the message; everything else is
     // forwarded as Codex sent it.
     if model != requested || (!tier.is_empty() && tier != "none") {
@@ -741,6 +797,7 @@ async fn start_response(
         finished: AtomicBool::new(false),
         upstream_spoke: AtomicBool::new(false),
         permit: Mutex::new(Some(permit)),
+        busy_ticket: Mutex::new(Some(busy_ticket)),
         state: Mutex::new(ResponseState {
             info: ProxyResponseInfo::default(),
             throughput,
@@ -1119,7 +1176,9 @@ fn start_relay(session: &Arc<Session>, socket: crate::transport::UpstreamSocket)
 /// the same-account schedule leaves the account uncooled, and Codex's
 /// reconnect lands on it again; past the schedule, or when the allowance or
 /// credential failed, the account is cooled and routing moves the whole
-/// lineage. A failure after content has reached Codex is relayed as it is.
+/// lineage. A busy answer (upstream_busy.rs) is neither: it keeps the account,
+/// holds Codex's socket until the gate's next probe, and Codex's resend waits
+/// at the gate. A failure after content has reached Codex is relayed as it is.
 async fn relay_upstream<S>(
     session: Arc<Session>,
     upstream: Upstream,
@@ -1198,6 +1257,43 @@ async fn relay_upstream<S>(
         }
         if !info.terminal_event.is_empty()
             && info.terminal_event != "response.completed"
+            && retryable_terminal_failure_class(&info.terminal_failure_class)
+            && upstream_busy_code(&info.terminal_error_code)
+        {
+            // Upstream says the model is busy, which no other account can
+            // change (SPEC.md 9.8.1): the account is not cooled and the
+            // lineage stays. Codex's socket is kept, silent, until the gate's
+            // next probe is due, then closed, so the resend Codex makes on a
+            // new socket waits at the gate (run, wait_upstream_ready) rather
+            // than one of Codex's own retries being spent on an instant close.
+            app.mark_retryable_terminal_response_failure(
+                &response.account_id,
+                &response.model,
+                &info,
+                false,
+            );
+            {
+                let mut ticket = lock(&response.busy_ticket);
+                app.note_upstream_busy(&response.model, &info, ticket.as_mut());
+            }
+            session.state().active = None;
+            finish(
+                &session,
+                &response,
+                false,
+                false,
+                "held_while_upstream_busy",
+            );
+            upstream.close(1000, "");
+            let hold = app.upstream_busy.until_probe(&response.model);
+            if !hold.is_zero() && !session.closed.sleep(hold).await {
+                return;
+            }
+            session.close_client(1012, "upstream busy");
+            return;
+        }
+        if !info.terminal_event.is_empty()
+            && info.terminal_event != "response.completed"
             && (retryable_terminal_failure_class(&info.terminal_failure_class)
                 || info.terminal_failure_class == "authentication")
         {
@@ -1232,7 +1328,10 @@ async fn relay_upstream<S>(
             return;
         }
         // First content, or a failure that is the caller's own: release the
-        // held preamble and stream from here on.
+        // held preamble and stream from here on. Upstream is answering this
+        // model, so a busy spell is over.
+        app.note_upstream_answered(&response.model);
+        lock(&response.busy_ticket).take();
         let held = {
             let mut state = lock(&response.state);
             state.committed = true;
@@ -1284,6 +1383,14 @@ fn record(session: &Arc<Session>, response: &Arc<WsResponse>, message: &[u8]) ->
         }
     }
     let failed = terminal != "response.completed";
+    if failed && upstream_busy_code(&merged.terminal_error_code) {
+        // After content it reaches Codex as it came; the gate still holds
+        // the requests that follow (SPEC.md 9.8.1).
+        let mut ticket = lock(&response.busy_ticket);
+        session
+            .app
+            .note_upstream_busy(&response.model, &merged, ticket.as_mut());
+    }
     let overloaded = failed && transient_overload_code(&merged.terminal_error_code);
     finish(session, response, true, !overloaded, "");
     if failed
@@ -1317,6 +1424,8 @@ fn finish(
     // The response no longer runs, though the socket may keep it as the
     // last one until the next.
     lock(&response.permit).take();
+    // A probe that ended without a verdict goes back to the gate.
+    lock(&response.busy_ticket).take();
     let app = &session.app;
     if !response.warmup {
         // A prewarm is connection setup, not a model request.

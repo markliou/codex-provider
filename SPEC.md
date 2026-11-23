@@ -229,7 +229,7 @@ Until the Rust port (`RUST_PORT.md`, kept as its record) a Go pool made every de
 - Messages pass through byte for byte both ways, apart from the installation id (2.3.2), which presents the bound account's. Pool reads them only to record each response (usage, terminal event) like an HTTP request; a `generate: false` prewarm is not recorded.
 - Toward upstream a message is framed as a native Codex frames it: from Codex 0.169 a text message over 1 MiB goes out as 1 MiB fragments of one message (codex-api `endpoint/responses_websocket.rs` `send_message`, which the pool calls itself), and a smaller one as one frame. Toward Codex, where the pool stands in for upstream, every message is one frame.
 - A message too large for the backend moves to HTTP, as in a native Codex 0.170 (codex-api `endpoint/responses_websocket.rs`: `WebsocketMessageTooLarge`; core `responses_retry.rs`: `requires_http_fallback`). Codex checks each message against the handshake's `X-Codex-Websocket-Max-Message-Bytes` before sending it, and reads upstream's `1009` close before any text of the request as the same refusal. The pool relays that header, does not upload a message over it (one the pool made larger by completing a key login or presenting an installation id), and passes upstream's early `1009` on to Codex as `1009`, so Codex itself resends the turn over HTTP. The size is the request's, not the account's: no account is marked and no other account is tried, since that would only upload the message again. A `1009` after any text is an ordinary closed socket, as it is to Codex.
-- Upstream events get the same pre-commit rule as the HTTP stream: lifecycle events are held until the first event carrying content. The Codex backend opens every socket response with `codex.rate_limits` and `codex.response.metadata` before `response.created` and sends `responsesapi.websocket_timing` near the end; all `codex.*` and `responsesapi.*` events are informational, never model output, and count as lifecycle on both transports. A failure before that point is never resent on the socket it failed on. A native Codex drops a socket on any failed response and its retry opens a new socket and resends in full (codex-api `endpoint/responses_websocket.rs`, `stream_request`); a resend on the failed socket went out while upstream was still finishing the failed response, took that response's trailing `response.failed` for its own, resent again, and upstream then closed the socket, so a turn reached upstream four times instead of twice. The pool therefore closes the upstream socket at once and Codex's socket without showing the failure; Codex treats the dropped socket as a retryable stream error, reconnects, and resends in full. An overload or server fault is kept on the same account up to three times in a row per account and model (the account is not cooled, and Codex's socket closes after 6 s each time, so the retries are paced like the HTTP ones); a completed response resets the count. Past that, or when the account's allowance or credential failed before content, the account is cooled and routing moves the whole lineage. A failure after content reached Codex is relayed unchanged.
+- Upstream events get the same pre-commit rule as the HTTP stream: lifecycle events are held until the first event carrying content. The Codex backend opens every socket response with `codex.rate_limits` and `codex.response.metadata` before `response.created` and sends `responsesapi.websocket_timing` near the end; all `codex.*` and `responsesapi.*` events are informational, never model output, and count as lifecycle on both transports. A failure before that point is never resent on the socket it failed on. A native Codex drops a socket on any failed response and its retry opens a new socket and resends in full (codex-api `endpoint/responses_websocket.rs`, `stream_request`); a resend on the failed socket went out while upstream was still finishing the failed response, took that response's trailing `response.failed` for its own, resent again, and upstream then closed the socket, so a turn reached upstream four times instead of twice. The pool therefore closes the upstream socket at once and Codex's socket without showing the failure; Codex treats the dropped socket as a retryable stream error, reconnects, and resends in full. An answer that upstream is busy (`server_is_overloaded`, `policy_capacity_unavailable`) goes to the busy gate (9.8.1): the account is not cooled, Codex's socket is kept silent until the gate's next probe is due and then closed, and the response.create Codex resends on its new socket waits at the gate before anything goes upstream. Any other overload (`slow_down`) or a server fault is kept on the same account up to three times in a row per account and model (the account is not cooled, and Codex's socket closes after 6 s each time, so the retries are paced like the HTTP ones); a completed response resets the count. Past that, or when the account's allowance or credential failed before content, the account is cooled and routing moves the whole lineage. A failure after content reached Codex is relayed unchanged.
 - The account is chosen at the handshake, from the session and thread it names and its model (the `X-Codex-Routing-Hint` a native Codex sends, else the model in `X-Codex-Turn-Metadata`, else the default), with the same failover as HTTP, and the upstream socket is opened before the client's socket is accepted. Codex then receives the upstream handshake's `X-Codex-Turn-State`, `X-Reasoning-Included`, `OpenAI-Model` and, from Codex 0.170, `X-Codex-Websocket-Max-Message-Bytes` (and `X-Models-Etag` on the native endpoint), as a native Codex does: on a socket Codex reads its turn state from the handshake alone and returns it in every later message's `client_metadata`, and `x-reasoning-included` changes its token accounting and so when it compacts. When the pool accepted first and dialed at the first message, Codex had neither, so its later messages differed from a native Codex's. If no account can take the socket, the handshake itself is answered with the status (`426` means HTTP to Codex; `429` and `5xx` are retried).
 - The first request on a socket may settle the account differently from the handshake's guess (a model the guessed account cannot serve, a response chain bound elsewhere). Nothing has gone out on that upstream socket, so it is replaced before the request is sent; closing Codex's socket instead would only make it reconnect into the same guess. If no account can serve it, Pool sends the backend's wrapped `{"type":"error","status":...}` event and closes.
 - A turn state goes back only to the account that issued it, as on HTTP (`turn_state_for_attempt`): on a socket Codex carries it in `client_metadata["x-codex-turn-state"]`, so after a session moved accounts the field is removed from the message, every other byte unchanged. The issuer is the account whose handshake (or event headers) carried that turn state; one the pool has not seen is taken as the session's sticky account's.
@@ -1893,6 +1893,55 @@ counts, `accounts` (per account: label, hashed ref, `lastDay`, `lastWeek`,
 50, newest first). The Console shows it as the `Upstream capacity` section.
 Account ids leave the pool only as labels and hashed refs.
 
+### 9.8.1 Upstream busy gate
+
+When upstream answers that a model is busy (`server_is_overloaded` or
+`policy_capacity_unavailable`, the two answers Codex reads as an overload and
+retries alike, codex-api `sse/responses_error.rs`), the pool marks that model
+busy and holds every request for it in the pool instead of sending it, on HTTP
+and on the Responses WebSocket alike (`upstream_busy.rs`). The Pi channel is
+not held.
+
+- Waiting: the first wait is 6 s, or upstream's own retry advice when that is
+  longer (read as Codex reads it, the verdict's `server_retry_delay`), plus up to
+  2 s of random jitter. When it has passed, exactly one held request goes
+  upstream as the probe; the others keep waiting. A probe refused as busy
+  doubles the wait, up to 2 minutes (the owner's choice, 2026-11-23), but a
+  wait is never shorter than upstream's advice, even past the cap. A refusal of
+  a request that was already in flight when the spell began does not grow the
+  wait. A probe that ends without a verdict (the client left, the connection
+  failed, a refusal for another reason) goes back, and the next held request
+  probes at once.
+- Ending: the first answer that is not busy (content, or any other failure)
+  ends the spell. The requests held during it then leave one at a time, 0.5 s
+  apart, so the backlog never reaches upstream as a burst; later traffic is not
+  paced.
+- The client stays connected meanwhile: an HTTP stream gets its early headers
+  and keepalive comments (stream.rs `EarlyStreamWriter`), a WebSocket the
+  pool's pings, and its own messages are still read. The gate never answers a
+  request itself. Codex's own limits still apply: its stream idle timeout (300 s
+  by default, `stream_idle_timeout_ms`) is not reset by comments or pings, so
+  after it Codex gives the attempt up and resends, and the resend waits at the
+  gate again; after `stream_max_retries` (5 by default) Codex ends the turn.
+  The pool never forges an event to keep a turn alive.
+- Why: a native Codex retries an overload a few times and then stops the
+  turn, so an agent left unattended sits idle until someone restarts it, and
+  nobody can tell when upstream is free again. Holding here keeps the turn
+  alive through a short spell, and upstream sees one probe per wait per model
+  instead of every request retrying on its own or sweeping the other accounts.
+- Visibility: the log has one line when a spell begins (`upstream busy:
+  model=… code=… advised=… wait=…`), one per refused probe (`upstream still
+  busy: …`) and one when it ends (`upstream ready again: model=… busy_for=…
+  overloads=… probes=… most_waiting=…`). The admin state and the public
+  dashboard carry `upstreamBusy`: `models` (each busy model: `since`, `code`,
+  `advisedMs`, `waitSeconds`, `nextProbeInSeconds`, `probing`, `waiting`,
+  `overloads`, `probes`) and `recent` (the last 20 finished spells, newest
+  first: `since`, `ended`, `seconds`, `code`, `overloads`, `probes`,
+  `mostWaiting`). Both pages show a banner while a model is busy; the
+  Console's `Upstream capacity` section lists the finished spells. It names
+  models and times only, never an account, and lives in memory: a restart
+  forgets it.
+
 ### 9.9 Accounts shared with other clients
 
 An account can serve more than one pool at once (one person on two projects) as well as its owner's own Codex. What those clients spend reaches this pool only through upstream's figures, so a reading taken before they spent it is wrong without anything here noticing. Routing on such a reading sent new sessions to an account another pool had drained, and only upstream's `usage_limit_reached` refusal moved them on. The pool keeps an account's figures current three ways (`upstream/src/pool/quota_observed.rs`):
@@ -2416,9 +2465,14 @@ For streaming responses:
   binding, response binding, or request-level throughput result. The eventual
   successful response is classified as `stream_capacity_failover`, or
   `stream_transient_failover` when the discarded failure was a server fault.
-- An upstream overload (`server_is_overloaded`, `policy_capacity_unavailable`
-  (Codex 0.166, an overload on a policy-restricted route that Codex retries
-  exactly as `server_is_overloaded`), `slow_down`) or server fault
+- An answer that upstream itself is busy (`server_is_overloaded`,
+  `policy_capacity_unavailable`), before content, sends the request back to
+  the busy gate (9.8.1) and nothing below applies to it: no other account is
+  tried, no cooldown is set, no attempt is spent, and the same account serves
+  the request once the gate lets it out. Those two codes are the model's state,
+  not the account's, so another account only sent upstream one more request it
+  had just refused (the owner's choice, 2026-11-23).
+- Any other upstream overload (`slow_down`) or server fault
   (`server_error`, `internal_server_error`) is the server's condition, not the
   account's allowance, so it is first retried on the same account, as a native
   Codex with its one account does (a server fault falls to Codex's default

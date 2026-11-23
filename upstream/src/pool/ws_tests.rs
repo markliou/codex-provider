@@ -740,7 +740,9 @@ async fn responses_websocket_moves_on_when_the_overload_outlasts_the_schedule() 
     let pool = ws_test_pool(
         Behavior::scripted(|who| {
             if who == "first" {
-                failing_events(r#"{"type":"response.failed","response":{"id":"resp_busy","error":{"code":"server_is_overloaded"}}}"#)
+                // slow_down keeps the schedule; a busy answer never moves on
+                // (responses_websocket_holds_a_busy_model_on_its_account).
+                failing_events(r#"{"type":"response.failed","response":{"id":"resp_busy","error":{"code":"slow_down"}}}"#)
             } else {
                 completed_events("resp_second")
             }
@@ -782,6 +784,64 @@ async fn responses_websocket_moves_on_when_the_overload_outlasts_the_schedule() 
         identities,
         "one upstream socket per attempt, then the next account"
     );
+}
+
+// SPEC.md 9.8.1 on a socket: a busy answer keeps the account however often it
+// comes, and a response.create sent while the model is busy reaches upstream
+// only once the gate's wait has passed.
+#[tokio::test]
+async fn responses_websocket_holds_a_busy_model_on_its_account() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    let refusals =
+        usize::try_from(super::tuning::OVERLOAD_SAME_ACCOUNT_RETRY_LIMIT).unwrap_or_default() + 2;
+    let pool = ws_test_pool(
+        Behavior::scripted(move |_| {
+            if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < refusals {
+                failing_events(r#"{"type":"response.failed","response":{"id":"resp_busy","error":{"code":"server_is_overloaded"}}}"#)
+            } else {
+                completed_events("resp_ok")
+            }
+        }),
+        |_| {},
+    )
+    .await;
+    let turn = r#"{"type":"response.create","model":"gpt-test","input":[]}"#;
+    for attempt in 0..refusals {
+        let mut socket = dial_pool(&pool.url).await;
+        send(&mut socket, turn).await;
+        let events = read_until_terminal(&mut socket).await;
+        assert!(events.is_empty(), "attempt {attempt}: {events:?}");
+        wait_in_flight_zero(&pool.app).await;
+        assert!(
+            !cooled(&pool.app, "first"),
+            "attempt {attempt} cooled the account"
+        );
+        assert!(pool.app.upstream_busy.is_busy("gpt-test"));
+    }
+    // Upstream advises a longer wait: the next request is held for it.
+    let advice = std::time::Duration::from_millis(400);
+    pool.app.upstream_busy.note_busy(
+        "gpt-test",
+        "server_is_overloaded",
+        Some(advice),
+        None,
+        &pool.app.tuning,
+    );
+    let started = std::time::Instant::now();
+    let mut socket = dial_pool(&pool.url).await;
+    send(&mut socket, turn).await;
+    assert_eq!(
+        read_until_terminal(&mut socket).await.len(),
+        completed_events("x").len()
+    );
+    assert!(started.elapsed() >= advice, "sent before upstream's advice");
+    assert_eq!(
+        pool.upstream.identities(),
+        vec!["first"; refusals + 1],
+        "every attempt stays on the account"
+    );
+    assert!(!pool.app.upstream_busy.is_busy("gpt-test"));
 }
 
 // Go TestResponsesWebSocketWithoutTransportAsksForHTTP: a request that cannot
