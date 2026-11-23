@@ -748,6 +748,33 @@
     if (notice) notice.hidden = upstreamEnabled !== false;
   }
 
+  // Upstream busy (SPEC.md 9.8.1): the models upstream says are overloaded,
+  // whose requests the pool is holding, on both pages. Missing means an
+  // older server, which had no gate; nothing is shown then.
+  function renderUpstreamBusy(busy) {
+    const notice = $("#upstream-busy-notice");
+    if (!notice) return;
+    const models = Array.isArray(busy?.models) ? busy.models : [];
+    notice.hidden = models.length === 0;
+    notice.innerHTML = models.map((row) => {
+      const waiting = Number(row.waiting) || 0;
+      const next = row.probing ? "a probe is out now" : `next probe in ${Number(row.nextProbeInSeconds) || 0} s`;
+      return `<div><strong>Upstream busy: ${escapeHTML(row.model)}</strong> since ${escapeHTML(displayTime(row.since))} · ${escapeHTML(next)} · ${waiting} ${waiting === 1 ? "request" : "requests"} waiting in the pool. Agents keep their turn; nothing needs restarting.</div>`;
+    }).join("");
+    const recentBody = $("#upstream-busy-recent-body");
+    if (!recentBody) return;
+    const recent = Array.isArray(busy?.recent) ? busy.recent : [];
+    recentBody.innerHTML = recent.length ? recent.map((row) => `<tr>
+        <td>${escapeHTML(displayTime(row.since))}</td>
+        <td>${escapeHTML(row.model)}</td>
+        <td>${escapeHTML(Number(row.seconds) || 0)} s</td>
+        <td>${escapeHTML(row.code)}</td>
+        <td>${escapeHTML(row.overloads)}</td>
+        <td>${escapeHTML(row.probes)}</td>
+        <td>${escapeHTML(row.mostWaiting)}</td>
+      </tr>`).join("") : '<tr><td colspan="7"><div class="empty-state">None since the pool started</div></td></tr>';
+  }
+
   // The owner's large upstream switch. Unlike the other switches a missing
   // value is shown as closed: this control must never claim upstream is open
   // when the server did not say so.
@@ -1579,6 +1606,7 @@
       renderAccounts(state.data.accounts, healthByID);
       renderRoutingCacheEvents(serviceState.routingCacheEvents);
       renderCapacityWatch(serviceState.capacityWatch);
+      renderUpstreamBusy(serviceState.upstreamBusy);
       renderSticky(state.data.sessions, state.data.accounts);
       const addAccountButton = $("#add-account-button");
       if (addAccountButton) addAccountButton.disabled = Boolean(activeLoginJob);
@@ -1606,6 +1634,7 @@
       const accounts = body.dashboard.accounts || [];
       state.quotaFloorPercent = finiteMetric(body.dashboard.quotaFloorPercent) ?? 0;
       renderUpstreamClosed(body.dashboard.upstreamEnabled);
+      renderUpstreamBusy(body.dashboard.upstreamBusy);
       renderPublicWeeklyReserve(body.dashboard.quotaReserve);
       renderSummary(body.dashboard.summary || {}, true);
       renderPoolCapacity(body.dashboard.poolCapacity);

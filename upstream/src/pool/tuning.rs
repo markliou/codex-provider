@@ -48,6 +48,12 @@ pub struct Tuning {
     /// jitter only adds: a wait below 6s would return sooner than upstream
     /// advised.
     pub overload_retry_jitter: Duration,
+    /// The longest wait between probes while upstream is busy
+    /// (upstream_busy.rs): each refused probe doubles the wait from
+    /// overload_retry_backoff up to this, the owner's 2 minutes (2026-11-23).
+    /// Upstream's own longer advice still wins. Not read from the
+    /// environment; a field only so tests can shorten it.
+    pub upstream_busy_max_wait: Duration,
     /// The first same-account transport retry wait; each retry doubles it.
     pub transport_retry_backoff: Duration,
     /// The timed commit for writers that are not an early stream writer
@@ -93,6 +99,7 @@ impl Default for Tuning {
             precommit_max_hold: Duration::from_secs(1),
             overload_retry_backoff: Duration::from_secs(6),
             overload_retry_jitter: Duration::from_secs(2),
+            upstream_busy_max_wait: Duration::from_secs(120),
             transport_retry_backoff: Duration::from_millis(500),
             unmanaged_precommit_commit_after: Duration::from_secs(5),
             stream_keepalive_interval: Duration::from_millis(1500),

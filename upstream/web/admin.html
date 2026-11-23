@@ -149,6 +149,11 @@
                switch): the pool then sends nothing upstream, so every figure
                below is the last one it had. -->
           <p id="upstream-closed-notice" class="upstream-closed-notice" role="status" hidden>Upstream is closed: this pool sends nothing to OpenAI, and clients get an error.</p>
+          <!-- Upstream busy (SPEC.md 9.8.1), on the public page too: while
+               upstream says a model is overloaded the pool holds its requests
+               and sends one probe at a time, so an agent that seems stuck is
+               waiting here, not stopped. -->
+          <div id="upstream-busy-notice" class="upstream-busy-notice" role="status" hidden></div>
 
           <!-- Management mode only, never the public page (SPEC.md 1.2):
                this build compared with the repository's main, asked by this
@@ -252,6 +257,15 @@
                 <tbody id="capacity-watch-body"></tbody>
               </table>
             </div>
+            <details class="capacity-watch-recent">
+              <summary>Busy spells</summary>
+              <div class="table-wrap routing-cache-wrap">
+                <table class="routing-cache-table">
+                  <thead><tr><th>Since</th><th>Model</th><th>Lasted</th><th>Answer</th><th>Overloads</th><th>Probes</th><th>Most held</th></tr></thead>
+                  <tbody id="upstream-busy-recent-body"></tbody>
+                </table>
+              </div>
+            </details>
             <details class="capacity-watch-recent">
               <summary>Latest answers</summary>
               <div class="table-wrap routing-cache-wrap">

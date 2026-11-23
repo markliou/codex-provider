@@ -355,7 +355,9 @@ pub fn handle_admin_logout(app: &App, request: &Request, writer: &mut dyn Respon
 }
 
 pub fn handle_admin_state(app: &App, writer: &mut dyn ResponseWriter) {
-    let state = app.read().admin_state(Timestamp::now());
+    let mut state = app.read().admin_state(Timestamp::now());
+    // Held in memory beside the state, not in it (upstream_busy.rs).
+    state["upstreamBusy"] = app.upstream_busy.view();
     write_json(writer, StatusCode::OK, &json!({"ok": true, "state": state}));
 }
 
@@ -464,7 +466,8 @@ pub fn handle_admin_settings(app: &App, request: &Request, writer: &mut dyn Resp
         write_storage_error(writer, "unable to persist settings");
         return;
     }
-    let state = inner.admin_state(Timestamp::now());
+    let mut state = inner.admin_state(Timestamp::now());
+    state["upstreamBusy"] = app.upstream_busy.view();
     write_json(writer, StatusCode::OK, &json!({"ok": true, "state": state}));
 }
 
@@ -477,7 +480,10 @@ pub fn handle_public_dashboard(app: &App, writer: &mut dyn ResponseWriter) {
         write_openai_error(writer, StatusCode::NOT_FOUND, "not_found", "not found");
         return;
     }
-    let dashboard = app.read().public_dashboard(Timestamp::now());
+    let mut dashboard = app.read().public_dashboard(Timestamp::now());
+    // Whether upstream is busy is what a colleague whose agent is waiting
+    // needs to know; it names models and times only, no account.
+    dashboard["upstreamBusy"] = app.upstream_busy.view();
     write_json(
         writer,
         StatusCode::OK,

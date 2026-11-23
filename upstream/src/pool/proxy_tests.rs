@@ -1413,6 +1413,13 @@ fn overloaded(id: &str) -> String {
     failed(id, r#"{"code":"server_is_overloaded"}"#, "")
 }
 
+/// An overload that is not a busy answer (upstream_busy.rs): it keeps the
+/// same-account schedule and the account sweep, which the tests built on it
+/// exercise. `server_is_overloaded` goes to the busy gate instead.
+fn slowed(id: &str) -> String {
+    failed(id, r#"{"code":"slow_down"}"#, "")
+}
+
 fn at_capacity(id: &str) -> String {
     failed(
         id,
@@ -1709,9 +1716,11 @@ async fn uncommitted_capacity_failure_records_open_precommit_window() {
     let upstream = FakeServer::start(|_| {
         sse_response(&[
             created("resp_u"),
+            // Not a busy answer, which the gate would hold for as long as
+            // the client stays (upstream_busy.rs).
             failed(
                 "resp_u",
-                r#"{"code":"server_is_overloaded","message":"at capacity"}"#,
+                r#"{"code":"slow_down","message":"at capacity"}"#,
                 "",
             ),
         ])
@@ -1783,7 +1792,7 @@ fn refusing(
             blocks.push(delta("recovered"));
             blocks.push(completed("resp_x", ""));
         } else {
-            blocks.push(overloaded("resp_x"));
+            blocks.push(slowed("resp_x"));
         }
         sse_response(&blocks)
     }
@@ -1958,7 +1967,7 @@ async fn capacity_refusal_sweeps_every_account_before_waiting() {
         ]
     );
     assert!(
-        !body.contains("server_is_overloaded"),
+        !body.contains("slow_down"),
         "an abandoned refusal leaked downstream: {body}"
     );
 }
@@ -2425,7 +2434,7 @@ async fn direct_codex_gateway_sends_through_codexs_transport() {
 async fn codex_backend_stream_without_content_type_is_still_a_stream() {
     let upstream = FakeServer::start(|request| {
         let blocks = if request.header("chatgpt-account-id") == "acct-first" {
-            vec![created("resp_busy"), overloaded("resp_busy")]
+            vec![created("resp_busy"), slowed("resp_busy")]
         } else {
             vec![
                 created("resp_ok"),
@@ -2453,7 +2462,7 @@ async fn codex_backend_stream_without_content_type_is_still_a_stream() {
     .await
     .body_string();
     assert!(
-        !body.contains("server_is_overloaded") && body.contains("resp_ok"),
+        !body.contains("slow_down") && body.contains("resp_ok"),
         "the overload before output must be retried on the next account: {body}"
     );
     let events = events(&app);
@@ -2565,10 +2574,123 @@ async fn direct_codex_gateway_refreshes_once_on_unauthorized_and_retries_the_sam
 // Go TestOverloadRetriesTheSameAccountBeforeMovingTheLineage.
 #[tokio::test]
 async fn overload_retries_the_same_account_before_moving_the_lineage() {
-    // server_error is the server's fault too; a native Codex retries it.
-    for code in ["server_is_overloaded", "server_error"] {
+    // server_error is the server's fault too; a native Codex retries it. The
+    // busy answers never move: busy_answer_keeps_the_account_until_upstream_answers.
+    for code in ["slow_down", "server_error"] {
         same_account_retry_before_moving(code).await;
     }
+}
+
+// SPEC.md 9.8.1: a busy answer is the model's state, not the account's. The
+// request goes back to the gate and the same account serves it once upstream
+// answers, however many probes that takes: no other account is tried, none is
+// cooled, and the lineage stays.
+#[tokio::test]
+async fn busy_answer_keeps_the_account_until_upstream_answers() {
+    use super::tuning::OVERLOAD_SAME_ACCOUNT_RETRY_LIMIT;
+    let refusals = usize::try_from(OVERLOAD_SAME_ACCOUNT_RETRY_LIMIT).unwrap_or_default() + 3;
+    for code in ["server_is_overloaded", "policy_capacity_unavailable"] {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        let upstream = FakeServer::start(move |_| {
+            let mut blocks = vec![created("resp_x")];
+            if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < refusals {
+                blocks.push(failed("resp_x", &format!(r#"{{"code":"{code}"}}"#), ""));
+            } else {
+                blocks.push(delta("ok"));
+                blocks.push(completed("resp_x", ""));
+            }
+            sse_response(&blocks)
+        })
+        .await;
+        let (app, _dir) = codex_app(
+            &upstream.url,
+            &[("first", "acct-first", 100), ("second", "acct-second", 10)],
+        );
+        let Ok(app) = Arc::try_unwrap(app) else {
+            panic!("the app is shared");
+        };
+        let (app, lines) = super::testing::capture_logs(app);
+        let app = Arc::new(app);
+        let request = post(
+            "/v1/responses",
+            r#"{"model":"gpt-test","stream":true,"store":false,"input":[]}"#,
+        )
+        .with_header("x-codex-turn-metadata", r#"{"thread_id":"thread-main"}"#);
+        let body = serve(&app, request).await.body_string();
+        assert!(
+            !body.contains(code) && body.contains("response.completed"),
+            "the {code} must be held and retried, never shown: {body}"
+        );
+        let accounts: Vec<String> = upstream
+            .requests()
+            .iter()
+            .map(|request| request.header("chatgpt-account-id").to_string())
+            .collect();
+        assert_eq!(
+            accounts,
+            vec!["acct-first".to_string(); refusals + 1],
+            "{code}"
+        );
+        assert_eq!(active_cooldown_count(&app, "first"), 0, "{code}");
+        assert_eq!(
+            app.read()
+                .lineage_account_id("thread-main", Timestamp::now())
+                .unwrap_or_default(),
+            "first"
+        );
+        assert!(!app.upstream_busy.is_busy("gpt-test"));
+        let view = app.upstream_busy.view();
+        assert_eq!(view["recent"][0]["model"], "gpt-test");
+        assert_eq!(view["recent"][0]["overloads"], refusals);
+        let logged = lines
+            .lock()
+            .map(|lines| lines.join("\n"))
+            .unwrap_or_default();
+        for line in [
+            "upstream busy: model=gpt-test",
+            "upstream still busy",
+            "upstream ready again: model=gpt-test",
+        ] {
+            assert!(logged.contains(line), "missing {line:?} in {logged}");
+        }
+    }
+}
+
+// SPEC.md 9.8.1: while a model is busy a request waits in the pool and goes
+// out only when the gate's wait, here upstream's advice, has passed.
+#[tokio::test]
+async fn a_request_for_a_busy_model_waits_for_upstreams_advice() {
+    let upstream = FakeServer::start(|_| {
+        sse_response(&[created("resp_x"), delta("ok"), completed("resp_x", "")])
+    })
+    .await;
+    let (app, _dir) = codex_app(&upstream.url, &[("first", "acct-first", 100)]);
+    let advice = std::time::Duration::from_millis(400);
+    app.upstream_busy.note_busy(
+        "gpt-test",
+        "server_is_overloaded",
+        Some(advice),
+        None,
+        &app.tuning,
+    );
+    let started = std::time::Instant::now();
+    let body = serve(
+        &app,
+        post(
+            "/v1/responses",
+            r#"{"model":"gpt-test","stream":true,"store":false,"input":[]}"#,
+        ),
+    )
+    .await
+    .body_string();
+    assert!(body.contains("response.completed"), "{body}");
+    assert!(started.elapsed() >= advice, "sent before upstream's advice");
+    assert_eq!(upstream.count(), 1);
+    assert!(
+        !app.upstream_busy.is_busy("gpt-test"),
+        "the answer ends the spell"
+    );
 }
 
 async fn same_account_retry_before_moving(code: &'static str) {

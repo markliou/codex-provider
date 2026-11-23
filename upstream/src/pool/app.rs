@@ -171,6 +171,9 @@ pub struct App {
     /// Overloads in a row that closed a socket before content, per account
     /// and model: the WebSocket same-account schedule (responses_ws.rs).
     pub ws_overload_drops: std::sync::Mutex<HashMap<String, u32>>,
+    /// Models upstream answered as busy, and the requests held for them
+    /// (upstream_busy.rs).
+    pub upstream_busy: Arc<super::upstream_busy::UpstreamBusy>,
     /// The distinct sets of native-endpoint client headers already logged as
     /// not relayed (native.rs), bounded at 256.
     pub unrelayed_header_sets: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -256,6 +259,7 @@ impl App {
             routing_pins: super::routing_pin::RoutingPins::default(),
             key_login: super::key_login::KeyLogin::default(),
             ws_overload_drops: std::sync::Mutex::new(HashMap::new()),
+            upstream_busy: Arc::default(),
             unrelayed_header_sets: std::sync::Mutex::new(std::collections::HashSet::new()),
             foreign_conversations: super::codex_request::Conversations::default(),
             reset_attempts: super::reset_credit::ResetCreditAttempts::default(),

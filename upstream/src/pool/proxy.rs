@@ -43,6 +43,7 @@ use super::time::Timestamp;
 use super::time::seconds;
 use super::tuning::OVERLOAD_SAME_ACCOUNT_RETRY_LIMIT;
 use super::tuning::TRANSPORT_SAME_ACCOUNT_RETRY_LIMIT;
+use super::upstream_busy::upstream_busy_code;
 use crate::transport::SendFailure;
 use crate::transport::UpstreamResponse;
 use bytes::Bytes;
@@ -1276,6 +1277,24 @@ async fn attempts(
     let tuning = app.tuning;
     let mut attempt: i64 = 0;
     while attempt < attempt_limit {
+        // While upstream is busy for this model the request waits here, in
+        // the pool, and only the gate's probe goes out (upstream_busy.rs,
+        // SPEC.md 9.8.1). The Pi channel is another route with its own
+        // reading of its answers and is not held.
+        let mut busy_ticket = if pi.is_none() {
+            let Some(ticket) = app
+                .upstream_busy
+                .wait_ready(model, cancel.cancelled())
+                .await
+            else {
+                throughput.cancelled = true;
+                throughput.cancel_reason = "client_closed_while_upstream_busy";
+                return;
+            };
+            Some(ticket)
+        } else {
+            None
+        };
         let candidate = match app.select_account_checked(route, model, &excluded).await {
             Ok(candidate) => candidate,
             Err(SelectError::AuthRepairPending) => {
@@ -1785,6 +1804,10 @@ async fn attempts(
         let info = if !convert_response && is_streaming(&response.headers) {
             let account_headers = app.current_account_response_headers(&candidate.id);
             let mut before_commit = |writer: &mut dyn ResponseWriter| {
+                if pi.is_none() {
+                    // Upstream is answering this model: a busy spell is over.
+                    app.note_upstream_answered(model);
+                }
                 for (name, value) in &account_headers {
                     set_header(writer, name, value);
                 }
@@ -1801,6 +1824,19 @@ async fn attempts(
             )
             .await;
             let mut info = result.info;
+            if result.retryable_terminal_failure
+                && pi.is_none()
+                && upstream_busy_code(&info.terminal_error_code)
+            {
+                // Upstream says the model is busy, which no other account can
+                // change: the request goes back to the gate, which holds it
+                // and paces the retry by upstream's advice (SPEC.md 9.8.1).
+                // No account sweep, no cooldown, no attempt spent: moving on
+                // only sent upstream more requests it had just refused.
+                app.mark_retryable_terminal_response_failure(&candidate.id, model, &info, false);
+                app.note_upstream_busy(model, &info, busy_ticket.as_mut());
+                continue;
+            }
             if result.retryable_terminal_failure
                 && transient_overload_code(&info.terminal_error_code)
                 && overload_retries < OVERLOAD_SAME_ACCOUNT_RETRY_LIMIT
@@ -1946,6 +1982,10 @@ async fn attempts(
             // retry at this point: splicing a second stream could duplicate
             // work, tool effects, or response IDs and corrupt the SSE sequence.
             throughput.success = false;
+            if pi.is_none() && upstream_busy_code(&info.terminal_error_code) {
+                // Too late to hold this one, but the next requests are.
+                app.note_upstream_busy(model, &info, busy_ticket.as_mut());
+            }
             if pi.is_some() {
                 // The route's usage codes arrive mid-stream too ("Usage-limit
                 // failures can arrive mid-stream as response.failed"). They
@@ -2001,6 +2041,9 @@ async fn attempts(
             // pool cannot read shows up here.
             app.note_pi_answer_shape(&info);
         }
+        if pi.is_none() {
+            app.note_upstream_answered(model);
+        }
         app.mark_success_with_measurement(route, model, &candidate.id, &info, Some(throughput));
         return;
     }
@@ -2024,6 +2067,9 @@ async fn attempts(
 /// policy-restricted route and Codex retries it exactly as it retries
 /// server_is_overloaded (codex-api sse/responses_error_tests.rs
 /// policy_capacity_classification_preserves_overload_retry_behavior).
+/// The two busy answers (upstream_busy_code) are caught before this schedule
+/// and go to the busy gate instead (upstream_busy.rs); what still reaches it
+/// is slow_down and a server fault.
 pub fn transient_overload_code(code: &str) -> bool {
     matches!(
         quota::sanitized_error_code(code).as_str(),
