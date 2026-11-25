@@ -1149,6 +1149,56 @@ async fn native_codex_endpoint_serves_the_responses_websocket() {
     );
 }
 
+// The WebSocket half of
+// proxy_tests::a_stream_without_the_fields_codex_excludes_is_relayed_whole:
+// the exclusion headers reach upstream on the handshake, and the turn without
+// the excluded fields reaches the client message for message and counts as
+// a success.
+#[tokio::test]
+async fn responses_websocket_relays_a_stream_without_the_fields_codex_excludes() {
+    use super::proxy_tests::{STREAM_EXCLUSIONS, excluded_stream_events};
+    let pool = ws_test_pool(Behavior::scripted(|_| excluded_stream_events()), |_| {}).await;
+    let native = pool
+        .url
+        .replace("/v1/responses", "/k/client-key/backend-api/codex/responses");
+    let mut headers = vec![
+        ("authorization", "Bearer client-key"),
+        ("openai-beta", "responses_websockets=2026-02-06"),
+        ("session-id", "session-excluded"),
+        ("user-agent", CODEX_EXEC_AGENT),
+        ("originator", "codex_exec"),
+    ];
+    headers.extend(STREAM_EXCLUSIONS);
+    let (mut socket, _) = dial(&native, &headers)
+        .await
+        .unwrap_or_else(|_| panic!("dial"));
+    send(
+        &mut socket,
+        r#"{"type":"response.create","model":"gpt-test","stream":true,"input":[],"tool_choice":"auto","parallel_tool_calls":false,"reasoning":null,"store":false,"include":[]}"#,
+    )
+    .await;
+    assert_eq!(
+        read_until_terminal(&mut socket).await,
+        excluded_stream_events(),
+        "the stream must reach the client message for message"
+    );
+    wait_in_flight_zero(&pool.app).await;
+    let handshake = pool.upstream.handshake(0);
+    for (name, value) in STREAM_EXCLUSIONS {
+        assert_eq!(
+            super::http_io::header_value(&handshake, name),
+            value,
+            "{name} reaches upstream on the handshake"
+        );
+    }
+    let state = &pool.app.read().state;
+    assert_eq!(
+        (state.success_count, state.failure_count),
+        (1, 0),
+        "a turn without the excluded fields is a success"
+    );
+}
+
 // ---- the native endpoint over HTTP ----
 
 // Go TestNativeCodexEndpointSendsTheClientRequestWithThePoolAccount: the key
