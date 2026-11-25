@@ -2317,6 +2317,85 @@ async fn direct_codex_gateway_sends_compaction_to_the_compact_endpoint() {
     );
 }
 
+/// The stream-field exclusions a newer Codex asks for. Codex 0.174
+/// (rust-v0.174.0-alpha.5, core/src/client.rs build_responses_headers and
+/// with_default_stream_exclusions, #63461) sends them on every Responses
+/// request and WebSocket handshake; before the pin reaches that release, a
+/// newer client sends them through the native endpoint, which forwards them.
+pub(super) const STREAM_EXCLUSIONS: [(&str, &str); 2] = [
+    ("x-codex-exclude", "tools,usage.attribution"),
+    (
+        "x-codex-exclude-stream-fields",
+        "delta.sequence_number,reasoning.added.encrypted_content",
+    ),
+];
+
+/// A turn as upstream streams it under those exclusions: no sequence number
+/// on the delta, no encrypted reasoning on the reasoning item's added event
+/// (it arrives on done), no tools or usage attribution on the response.
+pub(super) fn excluded_stream_events() -> Vec<String> {
+    [
+        r#"{"type":"response.created","sequence_number":0,"response":{"id":"resp_excluded"}}"#,
+        r#"{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"rs_excluded","type":"reasoning","summary":[]}}"#,
+        r#"{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"id":"rs_excluded","type":"reasoning","summary":[],"encrypted_content":"gAAAA-excluded"}}"#,
+        r#"{"type":"response.output_text.delta","item_id":"msg_excluded","output_index":1,"content_index":0,"delta":"ok"}"#,
+        r#"{"type":"response.completed","sequence_number":4,"response":{"id":"resp_excluded","usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":80},"output_tokens":5}}}"#,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+// The pool reads no field a newer Codex asks upstream to leave out: a
+// stream without them is relayed byte for byte and counted a success, and
+// the exclusion headers reach upstream as the client sent them. Guards
+// against the pool coming to depend on delta.sequence_number or on
+// reasoning.added's encrypted_content before the pin moves to a release that
+// asks for their omission.
+#[tokio::test]
+async fn a_stream_without_the_fields_codex_excludes_is_relayed_whole() {
+    let blocks: Vec<String> = excluded_stream_events()
+        .iter()
+        .map(|data| {
+            let event: serde_json::Value = serde_json::from_str(data).unwrap_or_default();
+            sse(event["type"].as_str().unwrap_or_default(), data)
+        })
+        .collect();
+    let body = blocks.concat();
+    let upstream = FakeServer::start(move |_| {
+        let blocks: Vec<&str> = blocks.iter().map(String::as_str).collect();
+        FakeResponse::sse(&blocks)
+    })
+    .await;
+    let (app, _dir) = codex_app(&upstream.url, &[("device", "acct-up", 100)]);
+    let mut request = super::routes::Request::test(
+        http::Method::POST,
+        "/k/client-key/backend-api/codex/responses",
+        r#"{"model":"gpt-test","stream":true,"input":[],"tool_choice":"auto","parallel_tool_calls":false,"reasoning":null,"store":false,"include":[]}"#,
+    )
+    .with_header("user-agent", super::ws_tests::CODEX_EXEC_AGENT)
+    .with_header("originator", "codex_exec")
+    .with_header("session-id", "session-excluded");
+    for (name, value) in STREAM_EXCLUSIONS {
+        request = request.with_header(name, value);
+    }
+    let result = serve(&app, request).await;
+    assert_eq!(result.code(), 200, "native: {}", result.body_string());
+    assert_eq!(
+        result.body_string(),
+        body,
+        "the stream must reach the client byte for byte"
+    );
+    let sent = upstream.requests().pop().unwrap_or_default();
+    for (name, value) in STREAM_EXCLUSIONS {
+        assert_eq!(sent.header(name), value, "{name} reaches upstream");
+    }
+    assert_eq!(
+        counters(&app),
+        (1, 1, 0, 0),
+        "a turn without the excluded fields is a success"
+    );
+}
+
 // Codex 0.171's HTTP client (http-client/Cargo.toml: reqwest features "gzip"
 // and "zstd") asks upstream for a compressed answer and decodes it, dropping
 // content-encoding and content-length as it does. The pool relays upstream's
