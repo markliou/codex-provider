@@ -97,6 +97,7 @@ pub fn retryable_terminal_cooldown(reason: &str) -> TimeDelta {
         | "usage_not_included"
         | "insufficient_quota"
         | "credit_balance_exhausted"
+        | "api_key_spend_limit_exceeded"
         | "organization_spend_limit_exceeded"
         | "project_spend_limit_exceeded"
         | "organization_usage_limit_exceeded" => {

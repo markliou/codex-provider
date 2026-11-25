@@ -298,8 +298,10 @@ pub fn terminal_failure_class(event_type: &str, code: &str) -> &'static str {
         return "";
     }
     // The codes below are the ones Codex itself recognizes (codex-api
-    // sse/responses_error.rs, api_bridge.rs and endpoint/responses_websocket.rs
-    // at the pinned release), each sorted by what another account can do about
+    // error.rs parse_terminal_provider_error, which since 0.172 also holds the
+    // quota, spend-limit and policy codes, sse/responses_error.rs,
+    // api_bridge.rs and endpoint/responses_websocket.rs at the pinned
+    // release), each sorted by what another account can do about
     // it. testdata/codex-upstream-failures.json holds the shapes, copied from
     // Codex's own tests, that keep this table honest; a code Codex learns in a
     // later release belongs here and there together.
@@ -312,6 +314,7 @@ pub fn terminal_failure_class(event_type: &str, code: &str) -> &'static str {
         | "policy_capacity_unavailable"
         | "slow_down"
         | "credit_balance_exhausted"
+        | "api_key_spend_limit_exceeded"
         | "organization_spend_limit_exceeded"
         | "project_spend_limit_exceeded"
         | "organization_usage_limit_exceeded" => "capacity",
