@@ -1,6 +1,6 @@
 {
   "_comment": "Upstream event shapes as Codex itself parses them, at codexRelease. Every entry names the Codex file it comes from and a marker string that appears in that file verbatim; scripts/conformance/codex-conformance.sh check verifies the markers against the Codex source, and TestCodexUpstreamShapesClassifyAsCodexReadsThem verifies the pool's reading. Payloads are copied from Codex's own tests where one exists; entries with a note are built from Codex's parser where it has no test fixture. When codexRelease changes (it must equal the tag in upstream/Cargo.toml), re-run the check and add the shapes the new release parses.",
-  "codexRelease": "rust-v0.171.0",
+  "codexRelease": "rust-v0.172.0",
   "_ignoredComment": "Snake-case literals the conformance check finds in Codex's error parsers that are not error codes. Anything else it finds must appear as a failure code above.",
   "ignoredCodexLiterals": {
     "safety_buffering": "a response.metadata payload type, not an error; response.metadata is held before the commit point (see lifecycle)",
@@ -256,16 +256,19 @@
     },
     {
       "name": "stream credit balance",
-      "source": "codex-rs/codex-api/src/sse/responses_error.rs",
-      "marker": "| \"credit_balance_exhausted\"",
+      "source": "codex-rs/codex-api/src/sse/responses_error_tests.rs",
+      "marker": "\"insufficient_quota\" | \"credit_balance_exhausted\", ApiError::QuotaExceeded",
       "codex": "QuotaExceeded",
-      "note": "built from the parser; Codex has no fixture for this code",
+      "note": "terminal_codes_exit_keep_open_sse_in_both_event_forms, response.failed form",
       "event": {
         "type": "response.failed",
         "response": {
           "error": {
             "code": "credit_balance_exhausted",
-            "message": "Credit balance exhausted."
+            "message": "Rejected.",
+            "headers": {
+              "Retry-After": "7"
+            }
           }
         }
       },
@@ -274,16 +277,19 @@
     },
     {
       "name": "stream organization spend limit",
-      "source": "codex-rs/codex-api/src/sse/responses_error.rs",
-      "marker": "| \"organization_spend_limit_exceeded\"",
-      "codex": "QuotaExceeded",
-      "note": "built from the parser; Codex has no fixture for this code",
+      "source": "codex-rs/codex-api/src/sse/responses_error_tests.rs",
+      "marker": "ApiError::SpendLimitExceeded(SpendLimitScope::Organization)",
+      "codex": "SpendLimitExceeded",
+      "note": "terminal_codes_exit_keep_open_sse_in_both_event_forms, response.failed form",
       "event": {
         "type": "response.failed",
         "response": {
           "error": {
             "code": "organization_spend_limit_exceeded",
-            "message": "Spend limit reached."
+            "message": "Rejected.",
+            "headers": {
+              "Retry-After": "7"
+            }
           }
         }
       },
@@ -291,17 +297,41 @@
       "code": "organization_spend_limit_exceeded"
     },
     {
+      "name": "stream api key spend limit",
+      "source": "codex-rs/codex-api/src/sse/responses_error_tests.rs",
+      "marker": "ApiError::SpendLimitExceeded(SpendLimitScope::ApiKey)",
+      "codex": "SpendLimitExceeded",
+      "note": "terminal_codes_exit_keep_open_sse_in_both_event_forms, response.failed form",
+      "event": {
+        "type": "response.failed",
+        "response": {
+          "error": {
+            "code": "api_key_spend_limit_exceeded",
+            "message": "Rejected.",
+            "headers": {
+              "Retry-After": "7"
+            }
+          }
+        }
+      },
+      "class": "capacity",
+      "code": "api_key_spend_limit_exceeded"
+    },
+    {
       "name": "stream project spend limit",
-      "source": "codex-rs/codex-api/src/sse/responses_error.rs",
-      "marker": "| \"project_spend_limit_exceeded\"",
-      "codex": "QuotaExceeded",
-      "note": "built from the parser; Codex has no fixture for this code",
+      "source": "codex-rs/codex-api/src/sse/responses_error_tests.rs",
+      "marker": "ApiError::SpendLimitExceeded(SpendLimitScope::Project)",
+      "codex": "SpendLimitExceeded",
+      "note": "terminal_codes_exit_keep_open_sse_in_both_event_forms, response.failed form",
       "event": {
         "type": "response.failed",
         "response": {
           "error": {
             "code": "project_spend_limit_exceeded",
-            "message": "Spend limit reached."
+            "message": "Rejected.",
+            "headers": {
+              "Retry-After": "7"
+            }
           }
         }
       },
@@ -328,16 +358,19 @@
     },
     {
       "name": "stream usage not included",
-      "source": "codex-rs/codex-api/src/sse/responses_error.rs",
-      "marker": "Some(\"usage_not_included\") => ApiError::UsageNotIncluded",
+      "source": "codex-rs/codex-api/src/sse/responses_error_tests.rs",
+      "marker": "(\"usage_not_included\", ApiError::UsageNotIncluded)",
       "codex": "UsageNotIncluded",
-      "note": "built from the parser; Codex has no stream fixture for this code",
+      "note": "terminal_codes_exit_keep_open_sse_in_both_event_forms, response.failed form",
       "event": {
         "type": "response.failed",
         "response": {
           "error": {
             "code": "usage_not_included",
-            "message": "Usage not included."
+            "message": "Rejected.",
+            "headers": {
+              "Retry-After": "7"
+            }
           }
         }
       },
@@ -415,16 +448,19 @@
     },
     {
       "name": "stream misalignment policy",
-      "source": "codex-rs/codex-api/src/sse/responses_error.rs",
-      "marker": "Some(\"misalignment_policy_violation\")",
+      "source": "codex-rs/codex-api/src/sse/responses_error_tests.rs",
+      "marker": "(\"misalignment_policy_violation\", ApiError::MisalignmentPolicyViolation { .. })",
       "codex": "MisalignmentPolicyViolation",
-      "note": "built from the parser; Codex has no stream fixture for this code",
+      "note": "terminal_codes_exit_keep_open_sse_in_both_event_forms, response.failed form",
       "event": {
         "type": "response.failed",
         "response": {
           "error": {
             "code": "misalignment_policy_violation",
-            "message": "This request was blocked due to a misalignment policy violation."
+            "message": "Rejected.",
+            "headers": {
+              "Retry-After": "7"
+            }
           }
         }
       },
@@ -433,16 +469,19 @@
     },
     {
       "name": "stream invalid prompt",
-      "source": "codex-rs/codex-api/src/sse/responses_error.rs",
-      "marker": "Some(\"invalid_prompt\") => ApiError::InvalidPrompt",
+      "source": "codex-rs/codex-api/src/sse/responses_error_tests.rs",
+      "marker": "(\"invalid_prompt\", ApiError::InvalidPrompt { .. })",
       "codex": "InvalidPrompt",
-      "note": "built from the parser",
+      "note": "terminal_codes_exit_keep_open_sse_in_both_event_forms, response.failed form",
       "event": {
         "type": "response.failed",
         "response": {
           "error": {
             "code": "invalid_prompt",
-            "message": "Invalid request."
+            "message": "Rejected.",
+            "headers": {
+              "Retry-After": "7"
+            }
           }
         }
       },

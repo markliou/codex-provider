@@ -11,6 +11,7 @@ codex-rs/codex-api/src/api_bridge.rs
 codex-rs/codex-api/src/api_bridge_tests.rs
 codex-rs/codex-api/src/auth.rs
 codex-rs/codex-api/src/common.rs
+codex-rs/codex-api/src/common_tests.rs
 codex-rs/codex-api/src/endpoint/responses_websocket.rs
 codex-rs/codex-api/src/endpoint/responses_websocket/connector.rs
 codex-rs/codex-api/src/endpoint/responses_websocket_probe.rs

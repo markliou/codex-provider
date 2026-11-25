@@ -708,8 +708,8 @@ dependencies = [
 
 [[package]]
 name = "codex-async-utils"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "rand 0.9.3",
  "tokio",
@@ -718,8 +718,8 @@ dependencies = [
 
 [[package]]
 name = "codex-client"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "codex-http-client",
  "eventsource-stream",
@@ -733,8 +733,8 @@ dependencies = [
 
 [[package]]
 name = "codex-execpolicy"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "anyhow",
  "caseless",
@@ -753,8 +753,8 @@ dependencies = [
 
 [[package]]
 name = "codex-extension-items"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "codex-utils-absolute-path",
  "schemars 0.8.22",
@@ -765,8 +765,8 @@ dependencies = [
 
 [[package]]
 name = "codex-http-client"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "bytes",
  "codex-utils-rustls-provider",
@@ -800,8 +800,8 @@ dependencies = [
 
 [[package]]
 name = "codex-network-proxy"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "anyhow",
  "aws-credential-types",
@@ -888,8 +888,8 @@ dependencies = [
 
 [[package]]
 name = "codex-protocol"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "chardetng",
  "chrono",
@@ -933,8 +933,8 @@ dependencies = [
 
 [[package]]
 name = "codex-utils-absolute-path"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "dirs",
  "dunce",
@@ -945,8 +945,8 @@ dependencies = [
 
 [[package]]
 name = "codex-utils-cache"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "lru",
  "sha1",
@@ -955,8 +955,8 @@ dependencies = [
 
 [[package]]
 name = "codex-utils-home-dir"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "codex-utils-absolute-path",
  "dirs",
@@ -964,8 +964,8 @@ dependencies = [
 
 [[package]]
 name = "codex-utils-image"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "base64",
  "codex-utils-cache",
@@ -979,8 +979,8 @@ dependencies = [
 
 [[package]]
 name = "codex-utils-model-facing-id"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "blake3",
  "schemars 0.8.22",
@@ -992,8 +992,8 @@ dependencies = [
 
 [[package]]
 name = "codex-utils-path-uri"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "base64",
  "codex-utils-absolute-path",
@@ -1007,8 +1007,8 @@ dependencies = [
 
 [[package]]
 name = "codex-utils-redacted-string"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "schemars 0.8.22",
  "serde",
@@ -1016,16 +1016,16 @@ dependencies = [
 
 [[package]]
 name = "codex-utils-rustls-provider"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "rustls",
 ]
 
 [[package]]
 name = "codex-utils-string"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "regex-lite",
  "serde",
@@ -1034,8 +1034,8 @@ dependencies = [
 
 [[package]]
 name = "codex-websocket-client"
-version = "0.171.0"
-source = "git+https://github.com/openai/codex?tag=rust-v0.171.0#ccf9be8cc458bd6b8336fe84d68d8893f2691a5e"
+version = "0.172.0"
+source = "git+https://github.com/openai/codex?tag=rust-v0.172.0#3d86e43b075adeba2193ec5c22ac92f55afd82e6"
 dependencies = [
  "codex-http-client",
  "futures",
@@ -1698,7 +1698,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3668,7 +3668,7 @@ dependencies = [
  "once_cell",
  "socket2 0.5.10",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4290,7 +4290,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4349,7 +4349,7 @@ dependencies = [
  "security-framework 3.5.1",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5130,7 +5130,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5322,7 +5322,7 @@ dependencies = [
 [[package]]
 name = "tokio-tungstenite"
 version = "0.28.0"
-source = "git+https://github.com/openai-oss-forks/tokio-tungstenite?rev=7447c427513cfe685f236e1ac0513c4ea3dd9c0b#7447c427513cfe685f236e1ac0513c4ea3dd9c0b"
+source = "git+https://github.com/openai-oss-forks/tokio-tungstenite?rev=7a920470d62138955446b64220c7609e46ad770e#7a920470d62138955446b64220c7609e46ad770e"
 dependencies = [
  "futures-util",
  "log",
@@ -5547,7 +5547,7 @@ dependencies = [
 [[package]]
 name = "tungstenite"
 version = "0.27.0"
-source = "git+https://github.com/openai-oss-forks/tungstenite-rs?rev=bc589d684755a8c02da0fc7e58d0861cbfc306f1#bc589d684755a8c02da0fc7e58d0861cbfc306f1"
+source = "git+https://github.com/openai-oss-forks/tungstenite-rs?rev=e19950ef7828cb311e6d51a6bedcebf0192e055c#e19950ef7828cb311e6d51a6bedcebf0192e055c"
 dependencies = [
  "bytes",
  "data-encoding",

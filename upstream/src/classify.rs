@@ -72,10 +72,11 @@ fn verdict(error: ApiError, acted: bool) -> Verdict {
 
 /// One SSE event's data, read as codex-api sse/responses.rs
 /// process_sse_with_treatment reads it: an event that does not parse is
-/// skipped; an error from process_responses_event is the stream's failure
-/// (FlexUnavailable and ResponseIncomplete at once, any other when the stream
-/// closes); anything else is no failure, and a stream that then closes without
-/// response.completed fails with Codex's "stream closed" error.
+/// skipped; an error from process_responses_event is the stream's failure,
+/// and since Codex 0.172 every such error ends the stream at once (before, all
+/// but a few waited for the stream to close); anything else is no failure, and
+/// a stream that then closes without response.completed fails with Codex's
+/// "stream closed" error.
 pub fn sse_event(data: &str) -> Verdict {
     let closed = || ApiError::Stream("stream closed before response.completed".into());
     match serde_json::from_str::<ResponsesStreamEvent>(data) {
