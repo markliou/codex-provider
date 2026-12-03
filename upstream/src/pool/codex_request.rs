@@ -1105,7 +1105,9 @@ pub fn complete(
         let namespace = Uuid::new_v5(&Uuid::NAMESPACE_OID, turn.thread_id.as_bytes());
         let tools_json = lite_tools_json(tools);
         // The item id is a v5 UUID of the tool list within the thread's
-        // namespace, so a resent request keeps it.
+        // namespace, so a resent request keeps it (since Codex 0.173 made by
+        // thread-context-ids/src/lib.rs request_ids and id_by_content, the
+        // same derivation client.rs wrote inline before).
         let id = format!("at_{}", Uuid::new_v5(&namespace, &tools_json));
         out.extend_from_slice(br#"{"type":"additional_tools","id":"#);
         write_string(&mut out, &id);
@@ -1117,7 +1119,7 @@ pub fn complete(
     if let Some(text) = &normalized.instructions {
         // core/src/client.rs: the base instructions lead the input as a
         // developer message whose id is a v5 UUID of the text within the
-        // thread's namespace.
+        // thread's namespace (thread-context-ids id_by_content since 0.173).
         let namespace = Uuid::new_v5(&Uuid::NAMESPACE_OID, turn.thread_id.as_bytes());
         let id = format!("msg_{}", Uuid::new_v5(&namespace, text.as_bytes()));
         let mut item = message("developer", vec![text_part("developer", text)]);
