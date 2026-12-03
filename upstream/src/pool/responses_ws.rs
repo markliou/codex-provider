@@ -474,9 +474,10 @@ enum Framing {
     Whole,
     /// As a native Codex sends on its Responses WebSocket: from 0.169 a text
     /// message over 1 MiB goes out as 1 MiB fragments (codex-api
-    /// endpoint/responses_websocket.rs `send_message`, called through
-    /// lib.rs `pool_send_message`). The leg to upstream; sent whole there, a
-    /// large turn would reach upstream framed as no native Codex frames it.
+    /// endpoint/responses_websocket.rs `request_frames`, written one by one
+    /// by `WsPump::send_frames` since 0.173, called through lib.rs
+    /// `pool_send_message`). The leg to upstream; sent whole there, a large
+    /// turn would reach upstream framed as no native Codex frames it.
     Codex,
 }
 
@@ -1748,8 +1749,9 @@ mod tests {
         captured.lock().map(|sent| sent.clone()).unwrap_or_default()
     }
 
-    // Codex 0.169 sends a text message over 1 MiB as 1 MiB fragments of one
-    // message (codex-api endpoint/responses_websocket.rs send_message); the
+    // Codex sends a text message over 1 MiB as 1 MiB fragments of one
+    // message (codex-api endpoint/responses_websocket.rs request_frames, from
+    // 0.169; Codex's own test is responses_websocket_upload_tests.rs); the
     // leg to upstream frames it the same way, and the leg to Codex, where the
     // pool stands in for upstream, keeps one frame per message.
     #[tokio::test]

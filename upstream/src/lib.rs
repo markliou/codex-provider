@@ -83,16 +83,32 @@ pub(crate) mod endpoint {
             map_wrapped_websocket_error_event(wrapped, text.to_string())
         }
 
-        /// Codex's own send of one message on its Responses WebSocket. From
-        /// 0.169 a text message over 1 MiB goes out as 1 MiB fragments of
-        /// one message, waiting on each (`send_message`); a smaller one, or
-        /// any other message, goes out whole. The pool sends upstream
-        /// through this so its frames are a native Codex's.
+        /// Codex's own send of one message on its Responses WebSocket. A text
+        /// message of 1 MiB or less goes out whole; a larger one as 1 MiB
+        /// fragments of one message (`request_frames`, from 0.169). Since
+        /// 0.173 Codex writes each frame with poll_ready, start_send and
+        /// poll_flush before the next (`WsPump::send_frames`), which is one
+        /// `send` per frame here. The pool sends upstream through this so its
+        /// frames are a native Codex's.
+        ///
+        /// What 0.173 added around those writes is not copied, because the
+        /// pool's upstream socket is split and already does it: WsPump reads
+        /// incoming messages while a write is blocked and drains the replies
+        /// after a failed write (the 1009 close), and the pool reads its
+        /// upstream half in its own task (pool/responses_ws.rs
+        /// relay_upstream) at all times. The send's idle deadline is Codex's,
+        /// and Codex keeps it on its own leg to the pool.
         pub(crate) async fn pool_send_message(
             socket: &mut (impl futures::Sink<Message, Error = WsError> + Unpin),
             message: Message,
         ) -> Result<(), WsError> {
-            send_message(socket, message).await
+            let Message::Text(text) = message else {
+                return socket.send(message).await;
+            };
+            for frame in request_frames(text) {
+                socket.send(frame).await?;
+            }
+            Ok(())
         }
 
         include!("../vendor/codex/codex-rs/codex-api/src/endpoint/responses_websocket.rs");
