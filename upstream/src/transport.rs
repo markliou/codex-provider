@@ -61,6 +61,12 @@ pub const UPSTREAM_HEADER_ORDER: &str = "x-codex-upstream-header-order";
 /// after `version` (with_default_stream_exclusions, applied after the
 /// provider's own headers resolve), and `x-codex-exclude` is the first of the
 /// turn headers (build_responses_headers inserts it before the beta features).
+///
+/// The installation id header (Codex 0.175, installation_id.rs HEADER) is
+/// inserted into the options' extra headers last, after the routing hint, and
+/// codex-api endpoint/responses.rs then adds x-client-request-id, session-id
+/// and thread-id behind them. No capture can place it: a native Codex sends it
+/// only to an OpenAI endpoint, never to wire-capture's server.
 pub const LEADING: &[&str] = &[
     "version",
     "x-codex-exclude-stream-fields",
@@ -75,6 +81,7 @@ pub const LEADING: &[&str] = &[
     "x-oai-attestation",
     "x-openai-internal-codex-responses-lite",
     "x-codex-routing-hint",
+    "x-codex-installation-id",
     "x-client-request-id",
     "session-id",
     "thread-id",
@@ -108,11 +115,25 @@ pub const NOT_FORWARDED: &[&str] = &[
     UPSTREAM_HEADER_ORDER,
 ];
 
-/// Handshake header order of a native Codex 0.163.0 Responses WebSocket,
-/// captured on the wire. The WebSocket library writes host, connection,
-/// upgrade, version and key first and the extension offer last; Codex's own
-/// headers sit between them in this order, and other Codex headers follow the
-/// routing hint. A native handshake carries no turn state.
+/// Handshake headers in the order a native Codex inserts them into its
+/// request; the WebSocket writer then reorders them on the wire
+/// (ordered_websocket_headers). Codex builds the map in core client.rs
+/// connect_websocket: build_websocket_headers (beta features, the request
+/// and session ids, the compatibility headers, the routing hint,
+/// attestation, the beta header, the timing opt-in), then the thread's own
+/// Responses headers, then (0.175) the installation id; codex-api
+/// endpoint/responses_websocket.rs merge_request_headers puts the provider's
+/// headers (version) first and the default headers (originator, user agent)
+/// after, where absent; auth adds authorization and chatgpt-account-id last.
+///
+/// Rotated as the writer rotates it, the order without the newer headers is
+/// the handshake of a native Codex 0.163.0 captured on the wire (chatgpt-
+/// account-id, authorization, user-agent, originator, openai-beta, version,
+/// ...). The parent thread, subagent, memgen, routing hint, attestation and
+/// timing headers are in no capture and are placed from the source above, as
+/// is the installation id, which a native Codex sends only to an OpenAI
+/// endpoint and so never to wire-capture's server. A native handshake carries
+/// no turn state.
 ///
 /// The 0.174 exclusion headers sit where the HTTP request has them: the
 /// stream-field exclusion with the provider headers after `version`
@@ -120,11 +141,6 @@ pub const NOT_FORWARDED: &[&str] = &[
 /// `x-codex-exclude` first of build_websocket_headers, which starts from
 /// build_responses_headers (core client.rs).
 pub const WS_ORDER: &[&str] = &[
-    "chatgpt-account-id",
-    "authorization",
-    "user-agent",
-    "originator",
-    "openai-beta",
     "version",
     "x-codex-exclude-stream-fields",
     "x-codex-exclude",
@@ -134,15 +150,22 @@ pub const WS_ORDER: &[&str] = &[
     "thread-id",
     "x-codex-window-id",
     "x-codex-turn-metadata",
-    // Not in any capture; placed from core client.rs build_websocket_headers,
-    // which adds the compatibility headers, then the routing hint, then
-    // attestation and the timing opt-in.
     "x-codex-parent-thread-id",
     "x-openai-subagent",
     "x-openai-memgen-request",
     "x-codex-routing-hint",
     "x-oai-attestation",
+    "openai-beta",
     "x-responsesapi-include-timing-metrics",
+];
+/// Inserted after every other Codex header (WS_ORDER, then those it does not
+/// list, in their own order), in this order.
+pub const WS_TRAILING: &[&str] = &[
+    "x-codex-installation-id",
+    "originator",
+    "user-agent",
+    "authorization",
+    "chatgpt-account-id",
 ];
 pub const WS_NOT_FORWARDED: &[&str] = &[
     "host",
@@ -329,32 +352,46 @@ pub fn websocket_config() -> WebSocketConfig {
 /// itself (`into_client_request`) and later removes to write them first.
 pub const WS_LIBRARY_HEADERS: usize = 5;
 
-/// Builds the header map to append to the library's client request so the
-/// handshake is written in native wire order. The library removes its own
-/// five headers before writing the rest, and each removal swaps the map's last
-/// entry into the freed slot, so the last five appended headers come out
-/// first and in reverse. A native Codex goes through the same writer; this
-/// appends the wire order with its first five names rotated to the end,
-/// reversed, so the writer restores it. Verified against a native capture.
+/// Builds the header map to append to the library's client request, in the
+/// order a native Codex appends its own (WS_ORDER, the Codex headers it does
+/// not list, WS_TRAILING). The library removes its own five headers before
+/// writing the rest, and each removal swaps the map's last entry into the
+/// freed slot, so the last five appended come out first and in reverse. A
+/// native Codex goes through the same writer, so appending in Codex's order
+/// gives Codex's wire order for whichever headers are present; a list kept in
+/// wire order instead holds only for the set it was captured with, and a
+/// header joining the last five (the 0.175 installation id) moved openai-beta
+/// to where Codex inserted it. Verified against a native capture.
 pub fn ordered_websocket_headers(incoming: &HeaderMap) -> HeaderMap {
     let mut names: Vec<HeaderName> = Vec::new();
+    let take = |name: &HeaderName, names: &mut Vec<HeaderName>| {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    };
     for name in WS_ORDER {
         if let Ok(header) = HeaderName::from_bytes(name.as_bytes())
             && incoming.contains_key(&header)
         {
-            names.push(header);
+            take(&header, &mut names);
         }
     }
     for name in incoming.keys() {
         let lower = name.as_str();
-        if WS_ORDER.contains(&lower) || WS_NOT_FORWARDED.contains(&lower) || names.contains(name) {
+        if WS_ORDER.contains(&lower)
+            || WS_TRAILING.contains(&lower)
+            || WS_NOT_FORWARDED.contains(&lower)
+        {
             continue;
         }
-        names.push(name.clone());
+        take(name, &mut names);
     }
-    if names.len() >= WS_LIBRARY_HEADERS {
-        let leading: Vec<HeaderName> = names.drain(..WS_LIBRARY_HEADERS).rev().collect();
-        names.extend(leading);
+    for name in WS_TRAILING {
+        if let Ok(header) = HeaderName::from_bytes(name.as_bytes())
+            && incoming.contains_key(&header)
+        {
+            take(&header, &mut names);
+        }
     }
     let mut headers = HeaderMap::new();
     for name in names {
@@ -589,5 +626,152 @@ pub async fn connect_websocket(
             })
         }
         Err(error) => Err(WebSocketRefusal::Connection(error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(names: &[&str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for name in names {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                http::HeaderValue::from_static("v"),
+            );
+        }
+        headers
+    }
+
+    /// What the WebSocket writer puts on the wire: its own five headers
+    /// first, removed one by one, each removal swapping the last entry into
+    /// the freed slot (ordered_websocket_headers).
+    fn wire(appended: &HeaderMap) -> Vec<String> {
+        let mut names: Vec<String> = [
+            "host",
+            "connection",
+            "upgrade",
+            "sec-websocket-version",
+            "sec-websocket-key",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        names.extend(appended.keys().map(|name| name.as_str().to_string()));
+        for slot in 0..WS_LIBRARY_HEADERS {
+            names.swap_remove(slot);
+        }
+        names
+    }
+
+    // The handshake of a native Codex 0.163.0 captured on the wire (with the
+    // routing hint Codex inserts after the compatibility headers).
+    #[test]
+    fn websocket_handshake_keeps_the_captured_order() {
+        let headers = map(&[
+            "authorization",
+            "chatgpt-account-id",
+            "user-agent",
+            "originator",
+            "openai-beta",
+            "version",
+            "x-codex-beta-features",
+            "x-client-request-id",
+            "session-id",
+            "thread-id",
+            "x-codex-window-id",
+            "x-codex-turn-metadata",
+            "x-codex-routing-hint",
+        ]);
+        assert_eq!(
+            wire(&ordered_websocket_headers(&headers)),
+            [
+                "chatgpt-account-id",
+                "authorization",
+                "user-agent",
+                "originator",
+                "openai-beta",
+                "version",
+                "x-codex-beta-features",
+                "x-client-request-id",
+                "session-id",
+                "thread-id",
+                "x-codex-window-id",
+                "x-codex-turn-metadata",
+                "x-codex-routing-hint",
+            ]
+        );
+    }
+
+    // Codex 0.175 core client.rs connect_websocket inserts the installation
+    // id after build_websocket_headers and before the default and auth
+    // headers, so it joins the writer's last five and openai-beta stays where
+    // Codex inserted it.
+    #[test]
+    fn websocket_installation_id_joins_the_rotated_headers() {
+        let headers = map(&[
+            "x-codex-installation-id",
+            "authorization",
+            "chatgpt-account-id",
+            "user-agent",
+            "originator",
+            "openai-beta",
+            "version",
+            "x-codex-beta-features",
+            "x-client-request-id",
+            "session-id",
+            "thread-id",
+            "x-codex-window-id",
+            "x-codex-turn-metadata",
+            "x-codex-routing-hint",
+            "x-codex-guardian",
+        ]);
+        assert_eq!(
+            wire(&ordered_websocket_headers(&headers)),
+            [
+                "chatgpt-account-id",
+                "authorization",
+                "user-agent",
+                "originator",
+                "x-codex-installation-id",
+                "version",
+                "x-codex-beta-features",
+                "x-client-request-id",
+                "session-id",
+                "thread-id",
+                "x-codex-window-id",
+                "x-codex-turn-metadata",
+                "x-codex-routing-hint",
+                "openai-beta",
+                "x-codex-guardian",
+            ]
+        );
+    }
+
+    // Codex 0.175 ResponsesHttpExecutor inserts the installation id after the
+    // routing hint; codex-api responses.rs adds the request, session and
+    // thread ids behind it.
+    #[test]
+    fn http_installation_id_follows_the_routing_hint() {
+        let headers = map(&[
+            "thread-id",
+            "x-codex-installation-id",
+            "session-id",
+            "x-codex-routing-hint",
+            "x-client-request-id",
+        ]);
+        let (before, _) = ordered_headers(&headers);
+        let names: Vec<&str> = before.keys().map(HeaderName::as_str).collect();
+        assert_eq!(
+            names,
+            [
+                "x-codex-routing-hint",
+                "x-codex-installation-id",
+                "x-client-request-id",
+                "session-id",
+                "thread-id",
+            ]
+        );
     }
 }

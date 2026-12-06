@@ -22,6 +22,73 @@ use std::path::Path;
 
 pub const FILE_NAME: &str = "installation_id";
 
+/// The header a native Codex also sends its installation id in from 0.175
+/// (core client.rs `X_CODEX_INSTALLATION_ID_HEADER`,
+/// `add_responses_installation_id`, #65183): on a `/responses` HTTP request
+/// and on the Responses WebSocket handshake, only when an authorization
+/// header is attached and the destination is a supported OpenAI endpoint,
+/// with the id client_metadata carries. A Codex pointed at the pool never
+/// sends it (the pool is no OpenAI endpoint), so the pool writes it itself,
+/// with the id the body presents, and never relays a client's
+/// (proxy.rs POOL_ONLY_REQUEST_HEADERS): a client's id must not follow its
+/// request onto an account, the reason this module exists.
+pub const HEADER: &str = "x-codex-installation-id";
+
+/// The id for [`HEADER`] on a Responses request, or None where a native
+/// Codex sends none. `destination` is the full `/responses` URL of the HTTP
+/// request or the handshake (`ws`/`wss`); `presented` is the account's own id
+/// when the pool presents one (direct Codex backend accounts), and otherwise
+/// the body's client_metadata id goes out, as it does in the body.
+///
+/// Codex 0.175 core/src/client.rs `add_responses_installation_id`:
+/// `provider.url_for_path(RESPONSES_PATH)` with `wss` read as `https`, no
+/// fragment, `codex_http_client::is_openai_api_url`, a non-empty id, and the
+/// caller's `auth_context.auth_header_attached`. Codex calls it from
+/// `connect_websocket` and `ResponsesHttpExecutor` (`/responses`) only, so
+/// compaction and every other endpoint carry no such header.
+pub fn header_value(
+    destination: &str,
+    authorized: bool,
+    presented: Option<&str>,
+    body: &str,
+) -> Option<String> {
+    if !authorized || !is_header_destination(destination) {
+        return None;
+    }
+    let id = match presented {
+        Some(id) => Some(id.to_string()),
+        None => body_installation_id(body),
+    };
+    id.filter(|id| !id.is_empty())
+}
+
+fn is_header_destination(destination: &str) -> bool {
+    let Some(path) = destination.split(['?', '#']).next() else {
+        return false;
+    };
+    if !path.ends_with("/responses") {
+        return false;
+    }
+    url::Url::parse(destination).is_ok_and(|mut url| {
+        if url.scheme() == "wss" {
+            let _ = url.set_scheme("https");
+        }
+        url.fragment().is_none() && codex_http_client::is_openai_api_url(url.as_str())
+    })
+}
+
+/// The installation id a Responses body's top-level client_metadata carries
+/// (core responses_metadata.rs `client_metadata`), the value a native Codex
+/// also puts in [`HEADER`].
+fn body_installation_id(body: &str) -> Option<String> {
+    let top = serde_json::from_str::<Top<'_>>(body).ok()?;
+    let span = top.client_metadata?.get();
+    serde_json::from_str::<Metadata>(span)
+        .ok()?
+        .installation_id
+        .filter(|id| !id.is_empty())
+}
+
 /// The account's installation id from `codex_home`, made with `new_v4` (a
 /// lowercase hyphenated v4 UUID) and written with mode 0644 when there is no
 /// valid one yet.
@@ -224,5 +291,80 @@ mod tests {
         std::fs::write(home.join(FILE_NAME), "not-an-id").unwrap();
         assert_eq!(resolve(&home, || CLIENT.to_string()).unwrap(), CLIENT);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // Codex 0.175 core/src/client.rs add_responses_installation_id and its
+    // callers (#65183; tests core/tests/suite/runtime_auth.rs, http-client
+    // openai_endpoints.rs): the header goes only on an authorized /responses
+    // request or handshake to a supported OpenAI endpoint.
+    #[test]
+    fn header_goes_where_a_native_codex_sends_it() {
+        let body = body();
+        for destination in [
+            "https://chatgpt.com/backend-api/codex/responses",
+            "wss://chatgpt.com/backend-api/codex/responses",
+            "https://api.openai.com/v1/responses",
+            "wss://api.openai.com/v1/responses",
+            "https://eu.api.openai.com/v1/responses?api-version=1",
+        ] {
+            assert_eq!(
+                header_value(destination, true, Some(ACCOUNT), &body).as_deref(),
+                Some(ACCOUNT),
+                "{destination}"
+            );
+            // Where the pool presents no id of its own, the body's goes out.
+            assert_eq!(
+                header_value(destination, true, None, &body).as_deref(),
+                Some(CLIENT),
+                "{destination}"
+            );
+            assert_eq!(
+                header_value(destination, false, Some(ACCOUNT), &body),
+                None,
+                "unauthenticated {destination}"
+            );
+        }
+        for destination in [
+            // Third-party and local endpoints (the pool's tests and
+            // wire-capture's capture server among them).
+            "http://127.0.0.1:8080/backend-api/codex/responses",
+            "ws://127.0.0.1:8080/backend-api/codex/responses",
+            "https://example.com/v1/responses",
+            // OpenAI-owned but unsupported origins.
+            "http://chatgpt.com/backend-api/codex/responses",
+            "ws://chatgpt.com/backend-api/codex/responses",
+            "https://api.openai.com:8443/v1/responses",
+            "https://unknown.api.openai.com/v1/responses",
+            "https://api.openai.com/v1/responses#fragment",
+            // Endpoints other than /responses.
+            "https://chatgpt.com/backend-api/codex/responses/compact",
+            "https://chatgpt.com/backend-api/codex/models",
+            "not a url",
+        ] {
+            assert_eq!(
+                header_value(destination, true, Some(ACCOUNT), &body),
+                None,
+                "{destination}"
+            );
+        }
+        let plain = r#"{"model":"gpt-test","client_metadata":{"session_id":"s"}}"#;
+        assert_eq!(
+            header_value(
+                "https://chatgpt.com/backend-api/codex/responses",
+                true,
+                None,
+                plain
+            ),
+            None
+        );
+        assert_eq!(
+            header_value(
+                "https://chatgpt.com/backend-api/codex/responses",
+                true,
+                Some(""),
+                &body
+            ),
+            None
+        );
     }
 }
