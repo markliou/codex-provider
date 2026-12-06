@@ -1274,6 +1274,18 @@ pub fn complete(
             headers.insert(name, value);
         }
     };
+    // Codex 0.174 core/src/client.rs: every Responses request asks upstream
+    // to leave out the stream fields the client does not read. The provider
+    // gets x-codex-exclude-stream-fields (with_default_stream_exclusions);
+    // the turn headers start with x-codex-exclude (build_responses_headers,
+    // UsageAttributionPolicy::Exclude, the default a CLI thread keeps). The
+    // pool reads none of those fields (proxy_tests
+    // a_stream_without_the_fields_codex_excludes_is_relayed_whole).
+    set(
+        "x-codex-exclude-stream-fields",
+        "delta.sequence_number,reasoning.added.encrypted_content",
+    );
+    set("x-codex-exclude", "tools,usage.attribution");
     if !presented.beta_features.is_empty() {
         set("x-codex-beta-features", &presented.beta_features);
     }
