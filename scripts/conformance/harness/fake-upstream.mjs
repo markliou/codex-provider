@@ -313,7 +313,22 @@ const server = http2.createSecureServer({ allowHTTP1: true, key: fs.readFileSync
     if (/\/wham\/usage$/.test(req.url.split("?")[0])) { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ plan_type: "pro", rate_limit: { allowed: true, limit_reached: false, primary_window: { used_percent: 10, limit_window_seconds: 18000, reset_after_seconds: 3600, reset_at: Math.floor(Date.now() / 1000) + 3600 }, secondary_window: { used_percent: 20, limit_window_seconds: 604800, reset_after_seconds: 86400, reset_at: Math.floor(Date.now() / 1000) + 86400 } }, rate_limit_reset_credits: { available_count: 1 } })); return; }
     if (/\/wham\/rate-limit-reset-credits$/.test(req.url.split("?")[0])) { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ credits: [] })); return; }
     if (/accounts\/check/.test(req.url)) { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ accounts: [{ id: "acct-capture", plan_type: "pro", workspace_backend_origin: "NO_CONSTRAINT", account_routing_override: "NO_CONSTRAINT", structure: "personal" }], account_ordering: ["acct-capture"], default_account_id: "acct-capture" })); return; }
-    if (/\/models/.test(req.url)) { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ models: [] })); return; }
+    // The direct baseline (conformance-direct, the pool's provider config sent
+    // straight here) gets Codex's bundled catalog, which wire-capture.sh
+    // saves: a Codex 0.174 discovers /models on an https custom provider and
+    // builds its requests from that catalog alone, while through the pool's
+    // http URL it keeps the bundled one. Every other host keeps the empty
+    // catalog.
+    if (/\/models/.test(req.url)) {
+      const host = String(req.headers[":authority"] || req.headers.host || "").split(":")[0];
+      let body = JSON.stringify({ models: [] });
+      if (host === "conformance-direct") {
+        try { body = fs.readFileSync("/logs/direct-models.json", "utf8"); } catch {}
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(body);
+      return;
+    }
     // An image answer with no image in it, in the fields Codex reads
     // (codex-api/src/images.rs ImageResponse: created, data), so a native
     // Codex's image_gen ends in its own "image generation returned no image

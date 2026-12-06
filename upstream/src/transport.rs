@@ -55,8 +55,16 @@ pub const UPSTREAM_HEADER_ORDER: &str = "x-codex-upstream-header-order";
 /// then memgen), then inserts attestation and responses-lite, and the routing
 /// hint is inserted after the options are built. Unlisted, they were written
 /// after thread-id, where no native Codex puts them.
+///
+/// From 0.174 every Responses request carries two exclusion headers (core
+/// client.rs): `x-codex-exclude-stream-fields` joins the provider headers
+/// after `version` (with_default_stream_exclusions, applied after the
+/// provider's own headers resolve), and `x-codex-exclude` is the first of the
+/// turn headers (build_responses_headers inserts it before the beta features).
 pub const LEADING: &[&str] = &[
     "version",
+    "x-codex-exclude-stream-fields",
+    "x-codex-exclude",
     "x-codex-beta-features",
     "x-codex-turn-state",
     "x-codex-window-id",
@@ -105,6 +113,12 @@ pub const NOT_FORWARDED: &[&str] = &[
 /// upgrade, version and key first and the extension offer last; Codex's own
 /// headers sit between them in this order, and other Codex headers follow the
 /// routing hint. A native handshake carries no turn state.
+///
+/// The 0.174 exclusion headers sit where the HTTP request has them: the
+/// stream-field exclusion with the provider headers after `version`
+/// (merge_request_headers starts from the provider's headers), then
+/// `x-codex-exclude` first of build_websocket_headers, which starts from
+/// build_responses_headers (core client.rs).
 pub const WS_ORDER: &[&str] = &[
     "chatgpt-account-id",
     "authorization",
@@ -112,6 +126,8 @@ pub const WS_ORDER: &[&str] = &[
     "originator",
     "openai-beta",
     "version",
+    "x-codex-exclude-stream-fields",
+    "x-codex-exclude",
     "x-codex-beta-features",
     "x-client-request-id",
     "session-id",

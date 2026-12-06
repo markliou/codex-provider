@@ -255,6 +255,13 @@ stop_fake reset
 
 echo "HTTP: native Codex, then Codex through the pool, then an app through the pool"
 start_fake 1 http
+# Codex 0.174 reads /models from any custom provider on an https URL without
+# a query (model-provider/src/models_endpoint.rs supports_gateway_catalog) and
+# then uses that catalog alone. The pool's provider here is http, so Codex
+# through the pool keeps its bundled catalog; the direct baseline is https, so
+# the fake answers it with that same bundled catalog (fake-upstream.mjs), or
+# the two runs would build their requests from different model metadata.
+cp "$repo_root/upstream/vendor/codex/codex-rs/models-manager/models.json" "$work/logs/direct-models.json"
 run_turn native native-http
 run_turn client-http client-http
 run_turn pool-http pool-http

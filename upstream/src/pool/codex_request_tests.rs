@@ -582,6 +582,13 @@ fn a_completed_request_is_the_one_a_codex_custom_provider_client_sends() {
         ("x-codex-window-id", format!("{}:0", turn.thread_id)),
         ("accept", "text/event-stream".to_string()),
         ("x-codex-beta-features", "remote_compaction_v2".to_string()),
+        // Codex 0.174 core/src/client.rs build_responses_headers and
+        // with_default_stream_exclusions.
+        ("x-codex-exclude", "tools,usage.attribution".to_string()),
+        (
+            "x-codex-exclude-stream-fields",
+            "delta.sequence_number,reasoning.added.encrypted_content".to_string(),
+        ),
     ] {
         assert_eq!(header_value(&headers, name), value, "{name}");
     }
