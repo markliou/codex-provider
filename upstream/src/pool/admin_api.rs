@@ -525,7 +525,14 @@ pub fn handle_public_account_action(
     let (reference, action) = (parts[0], parts[1]);
     if !matches!(
         action,
-        "pool-add" | "pool-remove" | "repair" | "note" | "use-all" | "keep-reserve"
+        "pool-add"
+            | "pool-remove"
+            | "repair"
+            | "note"
+            | "use-all"
+            | "keep-reserve"
+            | "use-credits"
+            | "stop-credits"
     ) {
         return not_found(writer);
     }
@@ -693,7 +700,38 @@ pub fn handle_public_account_action(
                         );
                         return;
                     }
-                    inner.config.accounts_mut()[index].use_all_quota = action == "use-all";
+                    let slot = &mut inner.config.accounts_mut()[index];
+                    slot.use_all_quota = action == "use-all";
+                    // Use credits goes past the reserve, so putting the
+                    // reserve back takes it away too: the two would conflict
+                    // (the owner's rule, 2026-12-08).
+                    if action == "keep-reserve" {
+                        slot.use_credits = false;
+                    }
+                }
+                // Use credits (SPEC.md 9.7), as open as Use to the end and
+                // offered only on top of it: credits are spent only past the
+                // included allowance, which the reserve would hold back.
+                "use-credits" | "stop-credits" => {
+                    if !plan::is_codex_device_auth(&item) {
+                        write_openai_error(
+                            writer,
+                            StatusCode::CONFLICT,
+                            "reserve_unsupported",
+                            "API-key accounts have no ChatGPT credits",
+                        );
+                        return;
+                    }
+                    if action == "use-credits" && !item.use_all_quota {
+                        write_openai_error(
+                            writer,
+                            StatusCode::CONFLICT,
+                            "reserve_kept",
+                            "choose Use to the end before Use credits",
+                        );
+                        return;
+                    }
+                    inner.config.accounts_mut()[index].use_credits = action == "use-credits";
                 }
                 _ => {}
             }

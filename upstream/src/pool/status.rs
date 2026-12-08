@@ -94,17 +94,22 @@ impl Inner {
         // errors; otherwise a usage API outage can hide a healthy Pro fallback
         // and create a false 503 exactly when a non-Pro account runs out.
         if let Some(account_quota) = &snapshot.quota {
-            if quota::quota_explicitly_blocks_routing(
-                account_quota,
-                "",
-                now,
-                self.tuning.quota_floor_percent,
-            ) {
+            if self.quota_blocks(item, account_quota, "", now) {
                 let mut reason = "Quota exhausted".to_string();
                 if !account_quota.exhaustion_reason.is_empty() {
                     reason.push_str(&format!(": {}", account_quota.exhaustion_reason));
                 }
                 return ("exhausted", reason);
+            }
+            // Use credits (SPEC.md 9.7): the account serves although its
+            // included allowance is used up, so it is neither Exhausted nor
+            // plainly low; the page says what it is spending.
+            if self.spending_credits(item, "", now) {
+                return (
+                    "low",
+                    "Spending credits: the included allowance is used up and the account's user chose Use credits"
+                        .into(),
+                );
             }
             let protection = self.quota_protection_status(item, &snapshot, now);
             if protection.blocked {

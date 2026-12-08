@@ -15,7 +15,6 @@ use super::app::manual_quota_available;
 use super::app::quota_error_blocks_routing;
 use super::hash::operational_identifier_hash;
 use super::plan::is_codex_device_auth;
-use super::quota;
 use super::quota::sanitized_error_code;
 use super::response_info::PROMPT_CACHE_MIN_TOKENS;
 use super::response_info::PromptCacheUsage;
@@ -1263,12 +1262,8 @@ impl Inner {
             return "auth_failover";
         }
         if let Some(quota) = &snapshot.quota
-            && (quota::quota_explicitly_blocks_routing(
-                quota,
-                model,
-                now,
-                self.tuning.quota_floor_percent,
-            ) || self.quota_protection_status(item, &snapshot, now).blocked)
+            && (self.quota_blocks(item, quota, model, now)
+                || self.quota_protection_status(item, &snapshot, now).blocked)
         {
             return "quota_failover";
         }

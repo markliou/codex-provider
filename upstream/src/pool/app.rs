@@ -19,6 +19,7 @@ use super::quota;
 use super::settings::DEFAULT_MODEL;
 use super::settings::Settings;
 use super::state::Account;
+use super::state::AccountQuota;
 use super::state::Config;
 use super::state::QuotaSnapshot;
 use super::state::QuotaWindow;
@@ -1031,12 +1032,8 @@ impl Inner {
             return (0, 0);
         }
         if let Some(quota) = &snapshot.quota {
-            if quota::quota_explicitly_blocks_routing(
-                quota,
-                model,
-                now,
-                self.tuning.quota_floor_percent,
-            ) || self.quota_protection_status(item, &snapshot, now).blocked
+            if self.quota_blocks(item, quota, model, now)
+                || self.quota_protection_status(item, &snapshot, now).blocked
             {
                 return (0, 0);
             }
@@ -1151,18 +1148,61 @@ impl Inner {
             && !self.pi_only(item)
     }
 
+    /// The account's user chose Use credits on top of Use to the end (SPEC.md
+    /// 9.7). Keep reserve clears both, but the flag alone is never read: a
+    /// slot saved with `use_credits` and the reserve back on spends nothing.
+    pub fn credits_chosen(&self, item: &Account) -> bool {
+        item.use_credits && item.use_all_quota && is_codex_device_auth(item)
+    }
+
+    /// Whether the account's quota holds it out of routing, the one test that
+    /// routing, the account status and the failover reason share. It is
+    /// `quota::quota_blocks_routing` with the account's own Use credits.
+    pub fn quota_blocks(
+        &self,
+        item: &Account,
+        quota: &AccountQuota,
+        model: &str,
+        now: Timestamp,
+    ) -> bool {
+        quota::quota_blocks_routing(
+            quota,
+            model,
+            now,
+            self.tuning.quota_floor_percent,
+            self.credits_chosen(item),
+        )
+    }
+
+    /// Whether the account can take this request only by spending its
+    /// credits: Use credits is on and, without it, its included windows (or
+    /// the floor) would hold it out. Such an account is the last resort
+    /// (the owner's choice, 2026-12-08): placement takes it only when no
+    /// account with included allowance left can serve, and a bound session
+    /// leaves it for one that can, so credits are spent only when nothing free
+    /// remains.
+    pub fn spending_credits(&self, item: &Account, model: &str, now: Timestamp) -> bool {
+        if !self.credits_chosen(item) {
+            return false;
+        }
+        let snapshot = self.quota_snapshot(&item.id);
+        snapshot.quota.as_ref().is_some_and(|quota| {
+            quota::quota_explicitly_blocks_routing(
+                quota,
+                model,
+                now,
+                self.tuning.quota_floor_percent,
+            ) && !self.quota_blocks(item, quota, model, now)
+        })
+    }
+
     pub fn quota_available(&self, item: &Account, model: &str, now: Timestamp) -> bool {
         let snapshot = self.quota_snapshot(&item.id);
         if self.credential_error_blocks(item) {
             return false;
         }
         if let Some(quota) = &snapshot.quota {
-            if quota::quota_explicitly_blocks_routing(
-                quota,
-                model,
-                now,
-                self.tuning.quota_floor_percent,
-            ) {
+            if self.quota_blocks(item, quota, model, now) {
                 return self.same_identity_quota_hint_available(item, model, now);
             }
             return !self.quota_protection_status(item, &snapshot, now).blocked;
@@ -1186,12 +1226,8 @@ impl Inner {
         }
         let quota = snapshot.quota.as_ref()?;
         Some(
-            !(quota::quota_explicitly_blocks_routing(
-                quota,
-                model,
-                now,
-                self.tuning.quota_floor_percent,
-            ) || self.quota_protection_status(item, &snapshot, now).blocked),
+            !(self.quota_blocks(item, quota, model, now)
+                || self.quota_protection_status(item, &snapshot, now).blocked),
         )
     }
 

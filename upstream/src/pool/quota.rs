@@ -818,11 +818,44 @@ pub fn quota_explicitly_blocks_routing(
     now: Timestamp,
     floor_percent: f64,
 ) -> bool {
-    if quota.exhausted {
+    quota_blocks_routing(quota, model, now, floor_percent, false)
+}
+
+/// Whether the latest reading says the account has flexible credits to spend
+/// past its included allowance (`credits.has_credits`, or unlimited credits).
+pub fn quota_reports_credits(quota: &AccountQuota) -> bool {
+    quota
+        .credits
+        .as_ref()
+        .is_some_and(|credits| credits.has_credits || credits.unlimited)
+}
+
+/// `quota_explicitly_blocks_routing`, for an account whose user may have
+/// chosen Use credits (SPEC.md 9.7). With `spend_credits` and credits
+/// reported, the included windows and the floor no longer hold the account:
+/// upstream bills what is past the allowance to the credits, as it does for a
+/// native Codex, which sends regardless. `limit_reached` (a spent included
+/// allowance) gives way with them. What still stops it is what says the
+/// credits cannot carry it: `allowed: false`, a workspace stop, credits no
+/// longer reported, or upstream refusing a request (`usage_limit_reached`
+/// sets a cooldown as before). Every routing and display decision reaches this
+/// one test, so the switch cannot open routing and leave the page Exhausted.
+pub fn quota_blocks_routing(
+    quota: &AccountQuota,
+    model: &str,
+    now: Timestamp,
+    floor_percent: f64,
+    spend_credits: bool,
+) -> bool {
+    let credits = spend_credits && quota_reports_credits(quota);
+    let stop =
+        |exhausted: bool, reason: &str| exhausted && !(credits && reason == "rate_limit_reached");
+    if stop(quota.exhausted, &quota.exhaustion_reason) {
         return true;
     }
     let blocks = |window: &QuotaWindow| {
-        window.present
+        !credits
+            && window.present
             && quota_window_spent(window, floor_percent)
             && quota_window_evidence_active(window, now)
     };
@@ -836,7 +869,7 @@ pub fn quota_explicitly_blocks_routing(
         if !additional_limit_names_model(additional, model) {
             continue;
         }
-        if additional.exhausted {
+        if stop(additional.exhausted, &additional.exhaustion_reason) {
             return true;
         }
         // A model-specific meter bills the same way, so the floor holds here
@@ -1536,6 +1569,57 @@ mod tests {
         assert_eq!(quota.exhaustion_reason, "rate_limit_reached");
         assert!(!quota.hourly.present && !quota.weekly.present);
         assert_eq!(remaining_quota_hint(&quota), 0);
+    }
+
+    // Use credits (SPEC.md 9.7): with credits reported, a used-up included
+    // allowance (a spent window, the floor, `limit_reached`) no longer holds
+    // the account; `allowed: false`, a workspace stop and missing credits do.
+    // The shape is a Pro account's live usage read (2026-12-08: one weekly
+    // window at 99% used, `has_credits` true, `allowed` true).
+    #[test]
+    fn use_credits_lets_a_used_up_allowance_through() {
+        let now = at(1_800_000_000);
+        const CREDITS: &str =
+            r#""credits":{"has_credits":true,"unlimited":false,"balance":"12.50"}"#;
+        const WEEK: &str = r#""primary_window":{"used_percent":99,"limit_window_seconds":604800,"reset_at":1800600000}"#;
+        let usage = |rate_limit: &str, extra: &str| {
+            decode(&format!(
+                r#"{{"plan_type":"pro","rate_limit":{{{rate_limit}}}{extra}}}"#
+            ))
+        };
+        let at_floor = usage(
+            &format!(r#""allowed":true,"limit_reached":false,{WEEK}"#),
+            &format!(",{CREDITS}"),
+        );
+        assert!(quota_reports_credits(&at_floor));
+        assert!(quota_explicitly_blocks_routing(&at_floor, "", now, 1.0));
+        assert!(!quota_blocks_routing(&at_floor, "", now, 1.0, true));
+        assert!(quota_blocks_routing(&at_floor, "", now, 1.0, false));
+        let reached = usage(
+            &format!(r#""allowed":true,"limit_reached":true,{WEEK}"#),
+            &format!(",{CREDITS}"),
+        );
+        assert_eq!(reached.exhaustion_reason, "rate_limit_reached");
+        assert!(!quota_blocks_routing(&reached, "", now, 1.0, true));
+        // What says the credits cannot carry it still stops it.
+        let denied = usage(
+            &format!(r#""allowed":false,{WEEK}"#),
+            &format!(",{CREDITS}"),
+        );
+        assert!(quota_blocks_routing(&denied, "", now, 1.0, true));
+        let no_credits = usage(
+            &format!(r#""allowed":true,"limit_reached":true,{WEEK}"#),
+            r#","credits":{"has_credits":false,"unlimited":false,"balance":"0"}"#,
+        );
+        assert!(!quota_reports_credits(&no_credits));
+        assert!(quota_blocks_routing(&no_credits, "", now, 1.0, true));
+        let depleted = usage(
+            r#""limit_reached":true"#,
+            &format!(
+                r#",{CREDITS},"rate_limit_reached_type":{{"type":"workspace_member_credits_depleted"}}"#
+            ),
+        );
+        assert!(quota_blocks_routing(&depleted, "", now, 1.0, true));
     }
 
     // Go TestQuotaWindowNormalizationRequiresExplicitNumericPercentAndUsesDurationLabels.
