@@ -429,7 +429,7 @@ fn use_credits_is_the_last_resort() {
         let item = inner.config.accounts()[1].clone();
         inner.account_status(&item, Timestamp::now())
     };
-    assert_eq!(status.0, "low", "{status:?}");
+    assert_eq!(status.0, "credits", "{status:?}");
     assert!(status.1.starts_with("Spending credits"), "{status:?}");
 
     // Free allowance back: the bound session leaves the credits account,

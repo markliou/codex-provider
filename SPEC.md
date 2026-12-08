@@ -1880,7 +1880,11 @@ on by default (`CODEX_POOL_QUOTA_RESERVE`, the owner's choice, 2026-11-02).
   is the last resort: placement takes it only when no account with included
   allowance left can serve (filtered before every tier, the red outline
   included), and a bound session on it moves to free allowance as soon as
-  there is some (6.4). Its status reads Low, "Spending credits: ...". That
+  there is some (6.4). Its status is `credits`, a badge of its own, violet,
+  "Using credits" (the owner's ask, 2026-12-08: spending money must not pass
+  for an ordinary Limited account), with "Spending credits: ..." as its
+  tooltip; the summary cards count it with Limited, so they still add up to
+  the total. That
   upstream keeps `allowed: true` once the allowance is spent and credits are
   billed is the reading of a Pro account at 99% (2026-12-08), still to be
   confirmed past 100%.

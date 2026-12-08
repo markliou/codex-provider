@@ -302,6 +302,7 @@ pub fn public_dashboard_status(status: &str) -> (&'static str, &'static str) {
     match status {
         "ready" => ("ready", "Ready"),
         "low" => ("low", "Limited"),
+        "credits" => ("credits", "Using credits"),
         "protected" => ("low", "Protected"),
         "exhausted" => ("low", "Exhausted"),
         "cooldown" => ("cooldown", "Cooling down"),
@@ -322,7 +323,7 @@ pub fn public_dashboard_status(status: &str) -> (&'static str, &'static str) {
 /// others get a fixed sentence.
 pub fn public_status_hint(status: &str, reason: &str) -> String {
     match status {
-        "exhausted" | "protected" | "low" | "standby" => reason.to_string(),
+        "exhausted" | "protected" | "low" | "credits" | "standby" => reason.to_string(),
         "cooldown" => "Resting after an upstream failure; it comes back on its own".to_string(),
         "error" => "Quota refresh failed; the account may need Repair".to_string(),
         "duplicate" => "Duplicate upstream account".to_string(),
@@ -746,6 +747,10 @@ impl Inner {
         );
         for item in self.config.accounts() {
             let (status, _) = self.account_status(item, now);
+            // An account spending credits (SPEC.md 9.7) counts with Limited:
+            // it serves, on what is past its allowance, and the cards must
+            // still add up to the total without a card of their own.
+            let status = if status == "credits" { "low" } else { status };
             match summary.get_mut(status) {
                 Some(count) => *count += 1,
                 None => {
@@ -941,7 +946,7 @@ impl Inner {
             self.prompt_cache_stats_for_account(&item.id);
         let mut result = json!({
             "accountId": item.id,
-            "available": status == "ready" || status == "low",
+            "available": matches!(status, "ready" | "low" | "credits"),
             "status": status,
             "statusReason": reason,
             "cooldowns": cooldowns,
