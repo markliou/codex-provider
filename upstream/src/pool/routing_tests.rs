@@ -377,6 +377,76 @@ fn strict_lineage_replacement_serves_every_lineage_model() {
     );
 }
 
+// Use credits is the last resort (SPEC.md 9.7, the owner's choice,
+// 2026-12-08): an account that can serve only by spending its credits takes a
+// session only when no account with allowance left can, even with a red
+// outline, and a session on it leaves for free allowance as soon as there is
+// some. Without Use credits it is not used at all past the floor.
+#[test]
+fn use_credits_is_the_last_resort() {
+    let mut credits = plan(
+        super::testing::device_account("credits", "upstream-credits", 100),
+        "pro",
+    );
+    credits.use_all_quota = true;
+    let free = plan(
+        super::testing::device_account("free", "upstream-free", 100),
+        "business",
+    );
+    let (app, _dir) = balanced(vec![free, credits]);
+    write_codex_device_auth(&app, "credits", "upstream-credits", "credits@example.test");
+    write_codex_device_auth(&app, "free", "upstream-free", "free@example.test");
+    let mut used_up = week_snapshot("credits", 1.0, Some(hours(24)));
+    if let Some(quota) = used_up.quota.as_mut() {
+        quota.credits = Some(super::state::QuotaCredits {
+            has_credits: true,
+            ..super::state::QuotaCredits::default()
+        });
+    }
+    set_quota(&app, "credits", used_up);
+    set_quota(&app, "free", week_snapshot("free", 50.0, None));
+    let select = |app: &App| {
+        let mut route = request(app, "gpt-test", STRICT_MAIN_METADATA);
+        let selected = selected_id(app.select_account_for_route(&mut route, "gpt-test", &none()));
+        app.mark_success(&route, "gpt-test", &selected, &ProxyResponseInfo::default());
+        selected
+    };
+
+    // Without Use credits the floor holds it out, the free account serves.
+    assert_eq!(select(&app), "free");
+    set_quota(&app, "free", week_snapshot("free", 0.0, None));
+    let mut route = request(&app, "gpt-test", STRICT_MAIN_METADATA);
+    assert!(
+        app.select_account_for_route(&mut route, "gpt-test", &none())
+            .is_err()
+    );
+
+    // With it, the credits account serves once nothing free is left.
+    app.write().config.accounts_mut()[1].use_credits = true;
+    assert_eq!(select(&app), "credits");
+    let status = {
+        let inner = app.read();
+        let item = inner.config.accounts()[1].clone();
+        inner.account_status(&item, Timestamp::now())
+    };
+    assert_eq!(status.0, "low", "{status:?}");
+    assert!(status.1.starts_with("Spending credits"), "{status:?}");
+
+    // Free allowance back: the bound session leaves the credits account,
+    // red outline or not.
+    set_quota(&app, "free", week_snapshot("free", 50.0, None));
+    assert_eq!(select(&app), "free");
+
+    // Keep reserve takes Use credits with it.
+    app.write().config.accounts_mut()[1].use_all_quota = false;
+    set_quota(&app, "free", week_snapshot("free", 0.0, None));
+    let mut route = request(&app, "gpt-test", STRICT_MAIN_METADATA);
+    assert!(
+        app.select_account_for_route(&mut route, "gpt-test", &none())
+            .is_err()
+    );
+}
+
 // Go TestBoundSessionsMoveToRedOutlinedAccounts.
 #[test]
 fn bound_sessions_move_to_red_outlined_accounts() {

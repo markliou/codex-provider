@@ -86,6 +86,7 @@ const account = (overrides) => Object.assign({
   poolActionLabel: "Leave pool", remainingQuota: 50, quotaUnavailable: false, quotaFreshness: "fresh",
   lastSuccessfulRefreshAt: new Date().toISOString(), quotaMetering: "chatgpt_subscription", active: true,
   seatType: "premium", seatTypeInferred: true, cacheWindow: {},
+  useAllQuota: true, reserveAction: "keep-reserve", useCredits: true, creditsAction: "stop-credits",
   quota: { windows: [quotaWindow("5h", 300, 40), quotaWindow("Week", 10080, 80)], additionalLimits: [], credits: null, individualLimit: null, resetCredits: { availableCount: 3, expiresAt: Math.floor(Date.now() / 1000) + 86400 } },
 }, overrides);
 

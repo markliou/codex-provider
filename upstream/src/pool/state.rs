@@ -160,6 +160,14 @@ pub struct Account {
     /// refuses as spent still stops it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub use_all_quota: bool,
+    /// The account's user chose on the public page, on top of Use to the end,
+    /// to let the pool spend the account's flexible credits once its included
+    /// windows are used up (SPEC.md 9.7, Use credits). Off by default: past
+    /// the included allowance upstream bills credits, real money nobody chose
+    /// to spend until this is set. It has effect only with `use_all_quota`
+    /// (Keep reserve clears both) and while upstream reports credits.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub use_credits: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_models: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -1120,6 +1120,11 @@ impl Inner {
     /// decision. This is the cheap pre-check that spares computing a
     /// replacement for a session no exception can move.
     pub fn bound_session_may_move(&self, current: &Account, now: Timestamp) -> bool {
+        // A session spending credits looks for free allowance on every turn,
+        // red outline or not: credits are the last resort (SPEC.md 9.7).
+        if self.spending_credits(current, "", now) {
+            return true;
+        }
         if self.five_hour_first && self.limit_tier(current) > LIMIT_TIER_FIVE_HOUR {
             return true;
         }
@@ -1133,6 +1138,20 @@ impl Inner {
         now: Timestamp,
     ) -> bool {
         if replacement.id == current.id {
+            return false;
+        }
+        // Credits are the last resort (SPEC.md 9.7): a session leaves an
+        // account spending them for one with allowance left, and never moves
+        // onto one, whatever its red outline or limit tier.
+        let replacement_credits = self.spending_credits(replacement, "", now);
+        if self.spending_credits(current, "", now) && !replacement_credits {
+            self.logger.printf(&format!(
+                "bound session moves from {} spending credits to {}",
+                current.id, replacement.id
+            ));
+            return true;
+        }
+        if replacement_credits {
             return false;
         }
         let replacement_red = self.expiring_reset_credit(replacement, now);
@@ -1267,7 +1286,8 @@ impl Inner {
         // a single upstream ChatGPT account can masquerade as multiple
         // failover accounts.
         let excluded_identities = self.excluded_upstream_identities(excluded);
-        self.config
+        let mut eligible: Vec<Account> = self
+            .config
             .accounts()
             .iter()
             .filter(|item| {
@@ -1282,7 +1302,19 @@ impl Inner {
                 primary.is_empty() || primary == item.id
             })
             .cloned()
-            .collect()
+            .collect();
+        // Credits are the last resort (spending_credits, SPEC.md 9.7): an
+        // account that can serve only by spending them is eligible only when
+        // no account with included allowance left can serve. Filtered here,
+        // where every placement starts, so no tier (the red outline included)
+        // can put it ahead of a free one.
+        if eligible
+            .iter()
+            .any(|item| !self.spending_credits(item, model, now))
+        {
+            eligible.retain(|item| !self.spending_credits(item, model, now));
+        }
+        eligible
     }
 
     /// Assigns only an unbound route; existing sticky routes and parent

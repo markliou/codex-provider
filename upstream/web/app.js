@@ -1434,6 +1434,8 @@
       repair: "Repair: sign in again with the same account to fix an invalid sign-in, keeping its cache and affinity history.",
       "use-all": "Use to the end: the pool may use this account until its quota runs out, without keeping the reserve (5h and weekly) for you. Keep reserve undoes it.",
       "keep-reserve": "Keep reserve: the pool stops using this account again once it reaches the reserve, so the rest stays for your own use.",
+      "use-credits": "Use credits: once this account's included 5-hour and weekly allowance is used up, the pool may go on using it, and upstream bills the rest to its credits. The pool turns to it only when no other account has allowance left. Stop credits undoes it; Keep reserve turns it off too.",
+      "stop-credits": "Stop credits: the pool stops using this account once its included allowance is used up, so its credits are not spent.",
     }[action] || "";
   }
 
@@ -1462,7 +1464,12 @@
       const reserveButton = account.poolRef && account.reserveAction
         ? `<button class="button ${account.reserveAction === "use-all" ? "warn" : "secondary"}" type="button" title="${escapeHTML(publicActionHint(account.reserveAction))}" data-public-pool-action="${escapeHTML(account.reserveAction)}" data-pool-ref="${escapeHTML(account.poolRef)}">${account.reserveAction === "use-all" ? "Use to the end" : "Keep reserve"}</button>`
         : "";
-      const action = poolButton + reserveButton;
+      // Use credits (SPEC.md 9.7): offered only once the reserve is off and
+      // while upstream reports credits; the server decides (creditsAction).
+      const creditsButton = account.poolRef && account.creditsAction
+        ? `<button class="button ${account.creditsAction === "use-credits" ? "warn" : "secondary"}" type="button" title="${escapeHTML(publicActionHint(account.creditsAction))}" data-public-pool-action="${escapeHTML(account.creditsAction)}" data-pool-ref="${escapeHTML(account.poolRef)}">${account.creditsAction === "use-credits" ? "Use credits" : "Stop credits"}</button>`
+        : "";
+      const action = poolButton + reserveButton + creditsButton;
       const cacheWindow = account.cacheWindow || {};
       const affinityHits = Number(cacheWindow.parentAffinityHitCount) || 0;
       const affinityFallbacks = Number(cacheWindow.parentAffinityFallbackCount) || 0;
@@ -1470,7 +1477,7 @@
       <td><div class="account-name">${escapeHTML(displayName)}${metadata ? `<span class="account-id">${escapeHTML(metadata)}</span>` : ""}${publicSeatMarkup(account)}${ownerNoteInput(account, true)}</div></td>
       <td><div class="status-stack">${statusBadgeMarkup(tone, label, account.quota, account.statusHint)}${activeBadge(account.active)}</div></td>
       <td>${quota}</td>
-      <td><div class="route"><strong>${escapeHTML(account.poolLabel || "Unavailable")}</strong>${account.useAllQuota ? `<span class="route-note" title="${escapeHTML(publicActionHint("use-all"))}">No reserve</span>` : ""}</div></td>
+      <td><div class="route"><strong>${escapeHTML(account.poolLabel || "Unavailable")}</strong>${account.useAllQuota ? `<span class="route-note" title="${escapeHTML(publicActionHint("use-all"))}">No reserve</span>` : ""}${account.useCredits ? `<span class="route-note" title="${escapeHTML(publicActionHint("use-credits"))}">Uses credits</span>` : ""}</div></td>
       <td class="cache-column">${cacheHitMarkup(account, "main")}</td>
       <td class="cache-column">${cacheHitMarkup(account, "subagent")}</td>
       <td class="routing-count-column" title="${affinityHits} parent-affinity hits, ${affinityFallbacks} fallbacks">${affinityHits}/${affinityFallbacks}</td>
@@ -1738,6 +1745,7 @@
       return;
     }
     if (action === "use-all" && !window.confirm("Use this account to the end? The pool will stop keeping the reserve for it and may spend its 5-hour and weekly allowance until upstream refuses it as used up. Keep reserve puts the reserve back.")) return;
+    if (action === "use-credits" && !window.confirm("Use this account's credits? Once its included allowance is used up, the pool may keep using it and upstream bills the rest to its credits, which is real money. The pool turns to it only when no other account has allowance left. Stop credits or Keep reserve turns this off.")) return;
     button.disabled = true;
     try {
       await publicApi(`/accounts/${encodeURIComponent(ref)}/${action}`, { method: "POST" });

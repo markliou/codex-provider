@@ -309,6 +309,12 @@ healthy copy can stand in when the current one has failed.
   account's user lets the pool use it until upstream refuses it as spent,
   past both the reserve and the account's own protection. **Keep reserve**
   puts them back.
+- **Use credits** (public page, offered only after Use to the end and while
+  the account reports credits; off by default): once its included allowance
+  is used up the pool may keep using the account, and upstream bills the rest
+  to its credits. It is the last resort: the pool turns to it only when no
+  other account has allowance left. **Stop credits** or **Keep reserve** turns
+  it off.
 - **Owner note**: an 80-character plain-text label, visible and editable on the
   public page so shared users can mark whose account it is. Never put secrets
   in it.

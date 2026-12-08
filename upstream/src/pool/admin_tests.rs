@@ -1245,6 +1245,44 @@ async fn public_use_to_the_end_waives_the_reserve() {
     assert_eq!(result.code(), 200, "{}", result.body_string());
     assert!(!super::proxy_tests::account(&app, 0).use_all_quota);
 
+    // Use credits (SPEC.md 9.7): offered only once the reserve is off and
+    // while upstream reports credits; refused with the reserve kept; Keep
+    // reserve takes it away too.
+    let credits = |has_credits: bool| super::state::AccountQuota {
+        credits: Some(super::state::QuotaCredits {
+            has_credits,
+            ..super::state::QuotaCredits::default()
+        }),
+        ..super::state::AccountQuota::default()
+    };
+    super::proxy_tests::set_quota(&app, "device", "pro", credits(true));
+    assert_eq!(public_row(&app).await["creditsAction"], "", "reserve kept");
+    let use_credits = format!("/admin/api/public-dashboard/accounts/{reference}/use-credits");
+    let result = post(&app, &use_credits, "").await;
+    assert_eq!(result.code(), 409, "{}", result.body_string());
+    assert!(!super::proxy_tests::account(&app, 0).use_credits);
+    let use_all = format!("/admin/api/public-dashboard/accounts/{reference}/use-all");
+    assert_eq!(post(&app, &use_all, "").await.code(), 200);
+    super::proxy_tests::set_quota(&app, "device", "pro", credits(false));
+    assert_eq!(public_row(&app).await["creditsAction"], "", "no credits");
+    super::proxy_tests::set_quota(&app, "device", "pro", credits(true));
+    assert_eq!(public_row(&app).await["creditsAction"], "use-credits");
+    let result = post(&app, &use_credits, "").await;
+    assert_eq!(result.code(), 200, "{}", result.body_string());
+    assert_eq!(saved_config(&app)["accounts"][0]["useCredits"], true);
+    let on = public_row(&app).await;
+    assert_eq!(on["useCredits"], true, "{on}");
+    assert_eq!(on["creditsAction"], "stop-credits", "{on}");
+    let result = post(
+        &app,
+        &format!("/admin/api/public-dashboard/accounts/{reference}/keep-reserve"),
+        "",
+    )
+    .await;
+    assert_eq!(result.code(), 200, "{}", result.body_string());
+    assert!(!super::proxy_tests::account(&app, 0).use_credits);
+    assert_eq!(public_row(&app).await["creditsAction"], "");
+
     let provider = super::proxy_tests::provider("key", 0, "https://upstream.example.test/v1", "k");
     let (app, _dir) = arc_app(vec![provider]);
     let key_row = public_row(&app).await;

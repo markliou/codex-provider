@@ -368,6 +368,22 @@ pub fn public_reserve_action(item: &Account) -> &'static str {
     }
 }
 
+/// The public row's Use credits switch (SPEC.md 9.7): "use-credits" or
+/// "stop-credits", offered only once the reserve is off (Use to the end) and
+/// while upstream reports credits, the owner's rule (2026-12-08). A switch
+/// already on stays offered so it can always be turned off.
+pub fn public_credits_action(item: &Account, quota: Option<&AccountQuota>) -> &'static str {
+    if public_reserve_action(item) != "keep-reserve" {
+        ""
+    } else if item.use_credits {
+        "stop-credits"
+    } else if quota.is_some_and(quota::quota_reports_credits) {
+        "use-credits"
+    } else {
+        ""
+    }
+}
+
 pub fn public_pool_action_label(
     item: &Account,
     repair_available: bool,
@@ -1014,6 +1030,8 @@ impl Inner {
             // sign-in only, as the reserve reads only its windows.
             "useAllQuota": item.use_all_quota,
             "reserveAction": public_reserve_action(item),
+            "useCredits": self.credits_chosen(item),
+            "creditsAction": public_credits_action(item, snapshot.quota.as_ref()),
             "remainingQuota": remaining,
             "quota": to_value(&snapshot.quota),
             "quotaUnavailable": snapshot.quota_error.is_some(),

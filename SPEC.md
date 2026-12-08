@@ -730,7 +730,8 @@ balancing, not mutable request round-robin:
    upstream identity.
 3. Existing TTL-live sticky bindings remain authoritative and are never
    rebalanced merely because another account becomes available, apart from
-   the two exceptions in 6.4 (5h limit first, red outline).
+   the two exceptions in 6.4 (5h limit first, red outline), and a
+   session leaving an account that is spending credits (9.7).
 4. Selection balances only within the highest-priority eligible tier, preserving
    explicitly configured lower-priority standby accounts.
 5. When `fiveHourFirst` is enabled (the default), the accounts whose last quota
@@ -917,6 +918,8 @@ A session that failed over from `acct-a` to `acct-b` should remain on `acct-b` u
 Optional exception: when `fiveHourFirst` is enabled from the admin Console (the default, the owner's choice of 2026-11-08, replacing Use Pro last), accounts are spent in two tiers: those whose last quota read has a five-hour window first, then the others (a weekly window only, or no read yet). A five-hour window comes back within hours, so the allowance that resets only weekly is kept for later. A new session uses the first tier with an eligible account. If a sticky or lineage account sits in the second tier while a first-tier account is eligible, select the first-tier account and rewrite the binding on success. The saved `preserveProQuota` of Use Pro last is kept in `config.json` and no longer read.
 
 Red-outline exception: a reset credit not spent before it expires is lost, so the owner treats accounts holding one that expires within seven days (the dashboard's red outline) as a special case. A sticky or lineage session on an account without a red outline moves, on its next request, to a red-outlined account when one is eligible, a weekly-only account included: the red outline ranks above 5h limit first, since an unspent credit is lost whatever the account's windows. 5h limit first then orders the red-outlined accounts among themselves, and never moves a session off a red outline onto an account without one. The binding is rewritten on success; under strict lineage binding the whole lineage follows and the main agent re-prefills once. On a WebSocket the pool closes the client socket (1012) before sending anything, and Codex reconnects and resends in full. Every move goes towards a red outline or down a plan tier, so a session cannot oscillate. Placing only new sessions there was not enough: a transient overload and a one-minute `429` moved running sessions off red-outlined accounts for good while those accounts sat idle.
+
+Use credits exception (9.7): credits are real money and the last resort. A sticky or lineage session on an account that serves only by spending its credits moves, on its next request, to an account with included allowance left as soon as one is eligible, red outline or not, and no session ever moves onto an account spending credits. The move is rewritten like the others; it goes only away from credits, so it cannot oscillate.
 
 A request that cannot reach upstream at all (the connection fails or drops before any answer) is retried on the same account twice, after 0.5 s and 1 s, before it fails over with `transport_failover`. A WebSocket that cannot be opened gets the same retries, and a socket that drops mid-response records the failure but sets no cooldown, so Codex's reconnect returns to the same account. A failed connection is no evidence against the account, and under strict lineage binding a move is permanent and costs a full prefill: two connection failures right after a restart once moved a session off the expiring-credit accounts it had been placed on. A revoked credential still fails over at once.
 
@@ -1846,7 +1849,7 @@ on by default (`CODEX_POOL_QUOTA_RESERVE`, the owner's choice, 2026-11-02).
   protection holds the slot out, since both keep a part for that same user,
   who has given it up; the pool may then use the account until upstream
   itself refuses it as spent (the 1% quota floor and `usage_limit_reached`
-  still apply). The decision is made in one place, the protection status
+  still apply, the floor only until Use credits, below). The decision is made in one place, the protection status
   (`source` `user`, state `waived`), which routing, the quota poll's cadence
   (9.5) and the dashboard all read. The public row carries `useAllQuota` and
   `reserveAction` (`use-all`, `keep-reserve`, or empty for an API-key account
@@ -1854,6 +1857,33 @@ on by default (`CODEX_POOL_QUOTA_RESERVE`, the owner's choice, 2026-11-02).
   state (its own line, the explanation in its tooltip); the Console's
   protection panel shows `Waived`. An API-key slot
   is refused with `409 reserve_unsupported`.
+- **Use credits** (the owner's choice, 2026-12-08). Past its included
+  allowance upstream bills an account's flexible credits, real money, which
+  the quota floor (16.2) declines by default. On top of Use to the
+  end, the public row offers a second switch, as open as it: **Use credits**
+  (`POST .../use-credits`) saves `useCredits` on the slot, **Stop credits**
+  (`.../stop-credits`) clears it, and **Keep reserve** clears it too, since
+  spending credits goes past the reserve and the two would conflict. The row
+  carries `useCredits` and `creditsAction` (`use-credits`, `stop-credits`, or
+  empty): the switch is offered only while Use to the end is on and the latest
+  usage reading reports credits (`credits.has_credits` or `unlimited`), and
+  one already on stays offered so it can be turned off. Use credits without
+  Use to the end is refused with `409 reserve_kept`, and a flag left saved
+  with the reserve back on has no effect (`credits_chosen`). The page asks
+  for confirmation and shows a short "Uses credits" line under the pool
+  state. While it is on and credits are reported, the included windows, the
+  floor and `limit_reached` no longer hold the account (`quota_blocks_routing`,
+  the one test routing, the account status and the failover reason share):
+  it is sent to as a native Codex is, and upstream decides. `allowed: false`,
+  a workspace stop, credits no longer reported, and upstream refusing a
+  request (`usage_limit_reached`, its cooldown) still stop it. Such an account
+  is the last resort: placement takes it only when no account with included
+  allowance left can serve (filtered before every tier, the red outline
+  included), and a bound session on it moves to free allowance as soon as
+  there is some (6.4). Its status reads Low, "Spending credits: ...". That
+  upstream keeps `allowed: true` once the allowance is spent and credits are
+  billed is the reading of a Pro account at 99% (2026-12-08), still to be
+  confirmed past 100%.
 - Both windows are read, each against its own threshold, as a slot's own
   protection reads them. Only a reported window counts, missing, stale or failed telemetry never blocks,
   and a window seen at or below its threshold stays evidence until its
@@ -2926,6 +2956,8 @@ included allowance runs out: it bills the overage against the account's
 flexible credits automatically, so the last sliver of a window buys nothing and
 the request after it spends money the operator never chose to spend. Declining
 that is only possible from this side, by holding the floor back.
+An account whose user chose Use credits (9.7) is the one exception: there the
+spending was chosen, so the floor gives way for it alone.
 
 The floor must apply everywhere at once — routing eligibility, account status,
 and the pool capacity bars — because a window that blocks routing while the
