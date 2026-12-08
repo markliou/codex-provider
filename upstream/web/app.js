@@ -56,7 +56,7 @@
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? "No activity" : date.toLocaleString();
   };
-  const statusLabel = (status) => ({ ready: "Ready", low: "Low quota", protected: "Protected", exhausted: "Exhausted", cooldown: "Cooldown", error: "Error", disabled: "Disabled", standby: "Out of pool", duplicate: "Duplicate", missing_auth: "Login needed", authenticating: "Signing in" }[status] || "Unknown");
+  const statusLabel = (status) => ({ ready: "Ready", low: "Low quota", credits: "Using credits", protected: "Protected", exhausted: "Exhausted", cooldown: "Cooldown", error: "Error", disabled: "Disabled", standby: "Out of pool", duplicate: "Duplicate", missing_auth: "Login needed", authenticating: "Signing in" }[status] || "Unknown");
   const activeBadge = (active) => active ? '<span class="badge active">Active</span>' : "";
   const cacheHitRate = (input, cached) => {
     const total = Number(input) || 0;

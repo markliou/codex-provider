@@ -103,10 +103,12 @@ impl Inner {
             }
             // Use credits (SPEC.md 9.7): the account serves although its
             // included allowance is used up, so it is neither Exhausted nor
-            // plainly low; the page says what it is spending.
+            // plainly low. A status of its own gives it a badge of its own
+            // (the owner's ask, 2026-12-08): spending credits is spending
+            // money, and must not pass for an ordinary Limited account.
             if self.spending_credits(item, "", now) {
                 return (
-                    "low",
+                    "credits",
                     "Spending credits: the included allowance is used up and the account's user chose Use credits"
                         .into(),
                 );
@@ -277,7 +279,7 @@ impl Inner {
             "planRank": metadata["planRank"],
             "status": status,
             "statusReason": reason,
-            "available": status == "ready" || status == "low",
+            "available": matches!(status, "ready" | "low" | "credits"),
             "remainingQuota": remaining,
             "quota": to_value(&snapshot.quota),
             "usageUpdatedAt": snapshot.usage_updated_at,
