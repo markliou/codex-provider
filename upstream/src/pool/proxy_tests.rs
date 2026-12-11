@@ -2920,7 +2920,6 @@ async fn responses_proxy_forwards_only_codex_metadata_header_allowlist() {
         ("x-openai-subagent", "collab_spawn"),
         ("x-codex-turn-metadata", r#"{"thread_id":"child-thread"}"#),
         ("x-codex-window-id", "window-a"),
-        ("x-codex-installation-id", "installation-a"),
         ("session-id", "session-a"),
         ("session_id", "legacy-session-a"),
         ("thread-id", "child-thread"),
@@ -2932,7 +2931,9 @@ async fn responses_proxy_forwards_only_codex_metadata_header_allowlist() {
     let mut request = post("/v1/responses", r#"{"model":"gpt-test","input":"hello"}"#)
         .with_header("cookie", "client-cookie")
         .with_header("x-unrelated-client-header", "do-not-forward")
-        .with_header("x-codex-thread-id", "child-thread");
+        .with_header("x-codex-thread-id", "child-thread")
+        .with_header("x-codex-installation-id", "installation-a")
+        .with_header("x-openai-agent-assertion", "client-assertion");
     for (name, value) in relayed {
         request = request.with_header(name, value);
     }
@@ -2947,11 +2948,16 @@ async fn responses_proxy_forwards_only_codex_metadata_header_allowlist() {
         "Bearer upstream-key",
         "client authorization leaked or upstream auth missing"
     );
+    // A client's installation id never follows its request onto an account
+    // (installation_id.rs HEADER); this upstream is no OpenAI endpoint, so the
+    // pool writes none either, as a native Codex 0.175 sends none there.
     for forbidden in [
         "cookie",
         "x-unrelated-client-header",
         "x-codex-thread-id",
         "x-codex-routing-hint",
+        "x-codex-installation-id",
+        "x-openai-agent-assertion",
     ] {
         assert_eq!(
             sent.header(forbidden),

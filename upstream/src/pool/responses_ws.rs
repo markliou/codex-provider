@@ -1067,12 +1067,13 @@ async fn dial_codex_websocket_once(
     headers.del("X-Codex-Turn-State");
     // The socket is the account's, so its handshake and every message on it
     // present the account's installation id.
-    if let Some(id) = app.presented_installation_id(candidate) {
+    let installation = app.presented_installation_id(candidate);
+    if let Some(id) = &installation {
         let metadata = headers.get("X-Codex-Turn-Metadata").to_string();
         if !metadata.is_empty() {
             headers.set(
                 "X-Codex-Turn-Metadata",
-                &installation_id::turn_metadata_with_installation_id(&metadata, &id),
+                &installation_id::turn_metadata_with_installation_id(&metadata, id),
             );
         }
     }
@@ -1110,6 +1111,13 @@ async fn dial_codex_websocket_once(
         Some(rest) => format!("ws{rest}"),
         None => base,
     };
+    // Codex 0.175 connect_websocket sends the id as a handshake header too
+    // when the socket is authorized and goes to an OpenAI endpoint
+    // (installation_id.rs header_value); this handshake always carries the
+    // account's bearer token. Its place is transport.rs WS_ORDER.
+    if let Some(id) = installation_id::header_value(&url, true, installation.as_deref(), "") {
+        headers.set(installation_id::HEADER, &id);
+    }
     // A Guardian reviewer's socket carries its parent thread's pin, and every
     // other socket leaves its own for that thread's reviewer (routing_pin.rs).
     let routing_pin = app.routing_pins.for_reviewer(&candidate.id, client_headers);

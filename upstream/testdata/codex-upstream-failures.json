@@ -1,6 +1,6 @@
 {
   "_comment": "Upstream event shapes as Codex itself parses them, at codexRelease. Every entry names the Codex file it comes from and a marker string that appears in that file verbatim; scripts/conformance/codex-conformance.sh check verifies the markers against the Codex source, and TestCodexUpstreamShapesClassifyAsCodexReadsThem verifies the pool's reading. Payloads are copied from Codex's own tests where one exists; entries with a note are built from Codex's parser where it has no test fixture. When codexRelease changes (it must equal the tag in upstream/Cargo.toml), re-run the check and add the shapes the new release parses.",
-  "codexRelease": "rust-v0.174.0",
+  "codexRelease": "rust-v0.177.0",
   "_ignoredComment": "Snake-case literals the conformance check finds in Codex's error parsers that are not error codes. Anything else it finds must appear as a failure code above.",
   "ignoredCodexLiterals": {
     "safety_buffering": "a response.metadata payload type, not an error; response.metadata is held before the commit point (see lifecycle)",
@@ -8,7 +8,8 @@
     "end_user_mismatch": "a reason in response.input_transformations, as organization_mismatch",
     "model_mismatch": "a reason in response.input_transformations, as organization_mismatch",
     "prefix_mismatch": "a reason in response.input_transformations, as organization_mismatch",
-    "turn_boundary": "a reason in response.input_transformations, as organization_mismatch"
+    "turn_boundary": "a reason in response.input_transformations, as organization_mismatch",
+    "model_not_in_accessible_catalog": "a subreason of a model_not_found 400 (codex-api error.rs, 0.177 #65356), recorded for turn analytics only; the error code is model_not_found, whose shapes include one carrying this subreason"
   },
   "failures": [
     {
@@ -677,6 +678,24 @@
       "code": "model_not_found"
     },
     {
+      "name": "websocket model not in the accessible catalog",
+      "source": "codex-rs/codex-api/src/api_bridge_tests.rs",
+      "marker": "let catalog_miss = \"model_not_in_accessible_catalog\";",
+      "codex": "ModelNotFound (subreason ModelNotInAccessibleCatalog)",
+      "note": "built from the parser: a Responses WebSocket wraps the HTTP 400 that map_api_error_retains_only_the_catalog_miss_subreason answers, and Codex reads the wrapped payload as that HTTP body (responses_websocket.rs map_wrapped_websocket_error_event). Codex 0.177 (#65356) records the subreason for turn analytics only; the error stays ModelNotFound, ended without retrying, so the pool reads it as model_not_found",
+      "event": {
+        "type": "error",
+        "status": 400,
+        "error": {
+          "code": "model_not_found",
+          "message": "model_not_in_accessible_catalog",
+          "subreason": "model_not_in_accessible_catalog"
+        }
+      },
+      "class": "request",
+      "code": "model_not_found"
+    },
+    {
       "name": "stream failure Codex does not name",
       "source": "codex-rs/codex-api/src/sse/responses_error_tests.rs",
       "marker": "(\"unknown_failure\", CodexErrorInfo::Other)",
@@ -754,6 +773,41 @@
       },
       "class": "capacity",
       "code": "rate_limit_exceeded"
+    },
+    {
+      "name": "websocket route rate limit",
+      "source": "codex-rs/core/tests/suite/retry_after.rs",
+      "marker": "\"error\": {\"code\": \"route_rate_limit_exceeded\", \"message\": \"Rate limit exceeded\"}",
+      "codex": "Transport(Http 429), subreason RouteRateLimitExceeded",
+      "note": "built from the parser: a Responses WebSocket wraps the HTTP 429 that responses_http_429_uses_retry_after answers (gateway_route_limit), and Codex reads the wrapped payload as that HTTP body (responses_websocket.rs map_wrapped_websocket_error_event). Codex 0.177 (#65356) retries it exactly as a plain 429 (api_bridge_tests.rs: same error event, same retry delay); the subreason is for turn analytics only",
+      "event": {
+        "type": "error",
+        "status": 429,
+        "error": {
+          "code": "route_rate_limit_exceeded",
+          "message": "Rate limit exceeded"
+        }
+      },
+      "class": "capacity",
+      "code": "route_rate_limit_exceeded"
+    },
+    {
+      "name": "websocket request authorization denied",
+      "source": "codex-rs/codex-api/src/api_bridge_tests.rs",
+      "marker": "fn map_api_error_attributes_only_coded_request_authorization_denials()",
+      "codex": "UnexpectedStatus 403 (subreason RequestAuthorizationDenied)",
+      "note": "the wrapped form is the test's own second body. Codex 0.177 (#65570) attaches the subreason for turn analytics only and otherwise reads it as any 403 (HttpConnectionFailed, no retry); the pool therefore reads it by that status, as it reads any wrapped 403 whose code it does not name",
+      "event": {
+        "type": "error",
+        "status": 403,
+        "error": {
+          "type": "invalid_request_error",
+          "code": "request_authorization_denied",
+          "message": "The request could not be authorized"
+        }
+      },
+      "class": "request",
+      "code": "request_authorization_denied"
     },
     {
       "name": "websocket invalid request",

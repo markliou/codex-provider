@@ -1494,7 +1494,8 @@ async fn native_endpoint_presents_the_account_installation_id() {
     .with_header("content-type", "application/json")
     .with_header("user-agent", CODEX_EXEC_AGENT)
     .with_header("originator", "codex_exec")
-    .with_header("x-codex-turn-metadata", &client_turn_metadata());
+    .with_header("x-codex-turn-metadata", &client_turn_metadata())
+    .with_header("x-codex-installation-id", CLIENT_INSTALLATION_ID);
     let result = serve(&app, request).await;
     assert_eq!(
         result.code(),
@@ -1516,6 +1517,10 @@ async fn native_endpoint_presents_the_account_installation_id() {
         sent.header("x-codex-turn-metadata"),
         client_turn_metadata().replace(CLIENT_INSTALLATION_ID, &id)
     );
+    // The client's id header is never relayed, and the fake upstream is no
+    // OpenAI endpoint, where a native Codex 0.175 sends none of its own
+    // (installation_id.rs header_value).
+    assert_eq!(sent.header("x-codex-installation-id"), "");
 }
 
 // Go TestWebSocketPresentsTheAccountInstallationID.
@@ -1534,6 +1539,7 @@ async fn websocket_presents_the_account_installation_id() {
             ("authorization", "Bearer client-key"),
             ("openai-beta", "responses_websockets=2026-02-06"),
             ("x-codex-turn-metadata", &metadata),
+            ("x-codex-installation-id", CLIENT_INSTALLATION_ID),
             ("user-agent", CODEX_EXEC_AGENT),
             ("originator", "codex_exec"),
         ],
@@ -1561,6 +1567,12 @@ async fn websocket_presents_the_account_installation_id() {
     assert_eq!(
         super::http_io::header_value(&handshake, "x-codex-turn-metadata"),
         metadata.replace(CLIENT_INSTALLATION_ID, &id)
+    );
+    // Not the client's id, and none of the pool's toward this local upstream
+    // (installation_id.rs header_value).
+    assert_eq!(
+        super::http_io::header_value(&handshake, "x-codex-installation-id"),
+        ""
     );
     assert_eq!(
         pool.upstream.messages().last().cloned().unwrap_or_default(),

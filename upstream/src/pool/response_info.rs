@@ -307,6 +307,11 @@ pub fn terminal_failure_class(event_type: &str, code: &str) -> &'static str {
     // later release belongs here and there together.
     match sanitized_error_code(code).as_str() {
         "rate_limit_exceeded"
+        // Codex 0.177 names a gateway's per-route 429 only to record it in
+        // turn analytics (api_bridge.rs, CodexErrorSubreason::
+        // RouteRateLimitExceeded); it retries it exactly as a plain 429
+        // (api_bridge_tests.rs: same error event and retry delay).
+        | "route_rate_limit_exceeded"
         | "insufficient_quota"
         | "usage_not_included"
         | "usage_limit_reached"

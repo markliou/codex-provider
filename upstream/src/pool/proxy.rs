@@ -139,6 +139,15 @@ const POOL_ONLY_REQUEST_HEADERS: &[&str] = &[
     // account, not the one the pool selects, so it must not follow the
     // request to another account.
     "x-openai-account-routing-override",
+    // A runtime-auth credential of the client's (runtime-agent-instance
+    // auth.rs; http-client openai_headers.rs RUNTIME_AUTH_HEADERS from 0.176
+    // lists it with authorization and chatgpt-account-id). Like the client's
+    // authorization it belongs to the client's identity, never an account's.
+    "x-openai-agent-assertion",
+    // A client's installation id never reaches an account; the pool writes
+    // the header itself where a native Codex sends it (installation_id.rs
+    // HEADER).
+    installation_id::HEADER,
 ];
 
 pub fn relayed_codex_request_header(name: &str) -> bool {
@@ -814,6 +823,18 @@ impl App {
                     &installation_id::turn_metadata_with_installation_id(&metadata, id),
                 );
             }
+        }
+        // Codex 0.175 sends the id as a header too on an authorized
+        // /responses request to an OpenAI endpoint (installation_id.rs
+        // header_value); its place among the headers is transport.rs LEADING.
+        let authorized = direct || !candidate.upstream_api_key.is_empty();
+        if let Some(id) = installation_id::header_value(
+            endpoint,
+            authorized,
+            installation.as_deref(),
+            &String::from_utf8_lossy(&body),
+        ) {
+            headers.set(installation_id::HEADER, &id);
         }
         if !candidate.upstream_api_key.is_empty() {
             headers.set(
