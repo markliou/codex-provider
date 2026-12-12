@@ -54,6 +54,8 @@ pub struct Settings {
     pub five_hour_first: bool,
     pub lineage_affinity: bool,
     pub quota_prime: bool,
+    /// The deployment owner opted into spending named credits during their last 30 minutes.
+    pub auto_spend_expiring_resets: bool,
     /// CODEX_POOL_PI_CHANNEL: whether an app's non-Codex /v1 request goes on
     /// the Pi channel (pi_channel.rs) rather than being completed into a
     /// Codex request. Off by default; there is no Console switch.
@@ -145,6 +147,7 @@ impl Settings {
             five_hour_first: false,
             lineage_affinity: true,
             quota_prime: false,
+            auto_spend_expiring_resets: false,
             pi_channel: false,
             quota_prime_grace: Some(Duration::ZERO),
             upstream_enabled: true,
@@ -347,6 +350,11 @@ impl Settings {
             five_hour_first,
             lineage_affinity,
             quota_prime,
+            auto_spend_expiring_resets: bool_from_env(
+                &get("CODEX_POOL_AUTO_SPEND_EXPIRING_RESETS"),
+                "CODEX_POOL_AUTO_SPEND_EXPIRING_RESETS",
+                false,
+            )?,
             pi_channel,
             quota_prime_grace,
             upstream_enabled,

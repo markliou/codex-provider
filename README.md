@@ -347,8 +347,12 @@ A conversation already bound stays where it is, with two exceptions that move it
 request: **5h limit first** moves it from a weekly-only account to one with a
 five-hour window, and the **red outline** moves it from an account without one
 to a red-outlined account (a weekly-only one included), so a failover caused by a passing overload does not keep it away from
-an expiring credit. The pool never spends a reset credit; that stays the account
-owner's decision.
+an expiring credit. The deployment owner can set
+`CODEX_POOL_AUTO_SPEND_EXPIRING_RESETS=true` to spend each available earned reset
+credit during its final 30 minutes. This covers enabled Codex accounts, including
+accounts outside routing. Each spend requires the credit's ID and expiry from a
+fresh listing. A refusal or an unavailable listing is retried while time remains.
+Automatic spending is off by default.
 
 | Plan (as Codex names it) | Shown as | Multiplier |
 |---|---|---|

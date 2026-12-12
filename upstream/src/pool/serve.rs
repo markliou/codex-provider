@@ -50,11 +50,23 @@ pub async fn run() -> Result<(), String> {
             .printf("upstream is closed (the upstream switch is off): nothing is sent upstream");
     }
     let _poll = app.start_quota_refresher(Cancel::default());
+    let reset_stop = Cancel::default();
+    if app.settings.auto_spend_expiring_resets {
+        app.logger.printf(
+            "automatic reset-credit spending enabled for the final 30 minutes before expiry",
+        );
+        let worker = app.clone();
+        let stop = reset_stop.clone();
+        tokio::spawn(async move { worker.run_expiring_resets(stop).await });
+    }
     let served = app.clone();
     serve_until_stopped(
         &app,
         listener,
-        stop_signal(),
+        async {
+            stop_signal().await;
+            reset_stop.cancel();
+        },
         move |stream, peer, shutdown| {
             super::listener::serve_connection(served.clone(), stream, peer, shutdown)
         },

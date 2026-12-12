@@ -182,6 +182,7 @@ docker run -d \
 | `CODEX_POOL_ROUTING_STRATEGY` | no | `sticky_balanced` | `sticky_balanced` deterministically distributes new sessions across the highest-priority eligible account tier. `sticky_failover` preserves the legacy behavior that sends new sessions to the first preferred account. |
 | `CODEX_POOL_SESSION_AFFINITY_TTL_MS` | no | `86400000` | Sticky session idle TTL. Successful requests refresh the binding expiry. |
 | `CODEX_POOL_MAX_RETRY_ACCOUNTS` | no | `0` | Max account failover attempts per request. `0` means all configured accounts. |
+| `CODEX_POOL_AUTO_SPEND_EXPIRING_RESETS` | no | `false` | Spend each available named earned reset credit during its final 30 minutes across enabled Codex accounts, including slots outside routing. |
 | `CODEX_POOL_CODEX_RESET_CREDIT_CONSUME_URL` | no | derived | Override for the upstream reset-credit consume endpoint. Testing only. |
 | `CODEX_POOL_SHUTDOWN_GRACE` | no | `120s` | How long a stop signal waits for in-flight provider requests (Go duration). `compose.yaml`'s `stop_grace_period` must stay above it. An invalid value is a startup error. |
 | `CODEX_POOL_PREMIUM_SEAT_MULTIPLIER` | no | `5` | Assumed Business Premium weekly allowance, in Standard seats. Not upstream-reported; correct it when a contract differs. |
@@ -1563,9 +1564,10 @@ authenticated `GET /wham/rate-limit-reset-credits` details response:
 ```
 
 Normalize only the earliest future `expires_at` whose status is `available`.
-This date is presentation metadata and must never affect routing or turn a
-successful quota refresh into an error. Cache a successful details lookup for
-six hours while the available count is unchanged and the saved expiry is still
+This date supplies the dashboard warning, its routing priority, and the expiry
+worker's wake-up time. Only a fresh listing can authorize an automatic spend.
+A details lookup failure leaves the quota refresh successful. Cache a
+successful details lookup for six hours while the available count is unchanged and the saved expiry is still
 future. Query immediately when no cached details exist, the count changes, or
 the saved expiry passes. A transient details failure retains a still-future
 known date and retries through the ordinary background quota poll; it must
@@ -2998,13 +3000,27 @@ An earned reset credit clears an account's eligible rate-limit windows. When
 upstream reports at least one available, the management quota cell offers a
 control to spend one, which posts to the account's `quota/reset-credit` action.
 
-Spending a credit is irreversible and consumes real entitlement, so it is never
-automatic and never appears on the public dashboard: only an authenticated
-management session, past the usual CSRF check, may reach the action, and the
+The manual Spend action requires an authenticated management session and its
+usual CSRF check. It spends real entitlement and stays on the management page. The
 control is offered only while a credit is reported. The service refuses the call
 outright when the account has none rather than letting upstream decline it,
 since a refused call still tells the operator something happened. The browser
 confirms before posting.
+
+The deployment owner may enable `CODEX_POOL_AUTO_SPEND_EXPIRING_RESETS` to spend
+earned reset credits automatically. For every enabled Codex account, including
+an account outside routing, the stored expiry schedules a check at expiry minus
+30 minutes. Startup during the window schedules an immediate check. With
+upstream open, a fresh Codex listing must identify an available credit with a
+nonempty ID and an expiry strictly in the future and at most 30 minutes away.
+Failed listings, unknown or invalid dates, and expired entries authorize no
+spend. The worker names that specific credit in the ordinary Codex consume call.
+It respects disabled or unusable credentials and shares the manual action's
+per-identity spend lock and retry key. After a confirmed spend it refreshes
+quota and checks for another due credit. It retries an unconfirmed spend or a
+`nothing_to_reset` response about once per minute while time remains. This
+setting concerns earned reset credits only. Paid overage remains governed by
+section 9.7.
 
 Each attempt carries a `redeem_request_id`, which upstream requires and which
 makes a retried attempt unable to spend a second credit. The name matters: the
@@ -3020,9 +3036,9 @@ The spend is the one a native Codex makes from its `/usage` picker (tui
 account's credits (`GET /wham/rate-limit-reset-credits`, five seconds) and
 names, as `credit_id`, the credit the picker selects first: the available
 credits sorted by expiry, one without an expiry last, ties in upstream's order.
-That is the credit nearest to being lost, the one a red outline marks. When the
-listing fails, a timestamp in it does not parse, or it offers no available
-credit, `credit_id` is left out, as Codex's fallback leaves it out. The body
+That is the credit nearest to being lost, the one a red outline marks. For a manual Spend,
+when the listing fails, a timestamp in it does not parse, or it offers no
+available credit, `credit_id` is left out, as in Codex's picker fallback. The body
 keeps Codex's field order (`redeem_request_id`, then `credit_id`), and the
 consume call has Codex's ten-second bound. The credit id is upstream's
 identifier and goes no further than the request: it never enters runtime state,

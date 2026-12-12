@@ -12,12 +12,14 @@
 //! minted a new key on every click: a credit about to expire could outlive the
 //! reset meant to use it, and a retried click could spend twice.
 
-use super::app::App;
+use super::app::{App, Inner};
+use super::http_io::Cancel;
 use super::http_io::ResponseWriter;
 use super::http_io::write_json;
 use super::http_io::write_openai_error;
 use super::metadata::CodexAuthInfo;
 use super::own_call::OwnCall;
+use super::state::Account;
 use super::stream::MAX_REQUEST_BODY;
 use super::stream::SseReader;
 use super::time::Timestamp;
@@ -25,14 +27,16 @@ use super::time::minutes;
 use http::StatusCode;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 /// app-server rate_limit_resets.rs RATE_LIMIT_RESET_DETAILS_REQUEST_TIMEOUT
 /// and RATE_LIMIT_RESET_REQUEST_TIMEOUT.
 const RESET_CREDIT_DETAILS_TIMEOUT: Duration = Duration::from_secs(5);
 const RESET_CREDIT_CONSUME_TIMEOUT: Duration = Duration::from_secs(10);
 const QUOTA_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+const EXPIRING_RESET_MINUTES: i64 = 30;
 /// How long a failed attempt stays the one a retry resends. Codex keeps it
 /// while its "Try again" prompt is open; the pool has no prompt, so it keeps
 /// it for a while an operator would plausibly still be retrying.
@@ -42,44 +46,43 @@ const RESET_CREDIT_RETRY_WINDOW_MINUTES: i64 = 10;
 /// upstream's identifier: it lives in memory for the retry only, never in
 /// runtime state, a log line or a response.
 #[derive(Clone, Debug, Default)]
-pub struct ResetCreditAttempt {
+struct ResetCreditAttempt {
     pub redeem_request_id: String,
     pub credit_id: String,
     pub at: Timestamp,
 }
 
+type PendingSpend = Option<ResetCreditAttempt>;
+
+/// Manual and scheduled spends share a single pending attempt per upstream
+/// identity, including when the same login was added in two local slots.
 #[derive(Default)]
 pub struct ResetCreditAttempts {
-    pending: Mutex<HashMap<String, ResetCreditAttempt>>,
+    accounts: Mutex<HashMap<String, Arc<AsyncMutex<PendingSpend>>>>,
 }
 
 impl ResetCreditAttempts {
-    fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<String, ResetCreditAttempt>> {
-        self.pending
+    fn try_begin(&self, identity: String) -> Option<OwnedMutexGuard<PendingSpend>> {
+        let mut accounts = self
+            .accounts
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The failed attempt a retry on this account must resend.
-    pub fn resume(&self, account_id: &str, now: Timestamp) -> Option<ResetCreditAttempt> {
-        let mut pending = self.pending();
-        match pending.get(account_id) {
-            Some(attempt) if now.sub(&attempt.at) <= minutes(RESET_CREDIT_RETRY_WINDOW_MINUTES) => {
-                Some(attempt.clone())
-            }
-            _ => {
-                pending.remove(account_id);
-                None
-            }
-        }
-    }
-
-    pub fn keep(&self, account_id: &str, attempt: ResetCreditAttempt) {
-        self.pending().insert(account_id.to_string(), attempt);
-    }
-
-    pub fn clear(&self, account_id: &str) {
-        self.pending().remove(account_id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Timestamp::now();
+        // Discard settled or abandoned entries, but keep every lock held by a
+        // caller and every uncertain spend that a retry must still reuse.
+        accounts.retain(|_, account| match account.try_lock() {
+            Ok(pending) => pending.as_ref().is_some_and(|attempt| {
+                now.sub(&attempt.at) <= minutes(RESET_CREDIT_RETRY_WINDOW_MINUTES)
+            }),
+            Err(_) => true,
+        });
+        let pending = accounts
+            .entry(identity)
+            .or_default()
+            .clone()
+            .try_lock_owned()
+            .ok()?;
+        Some(pending)
     }
 }
 
@@ -106,42 +109,49 @@ pub struct ListedCredit {
     pub expires_at: Option<String>,
 }
 
-/// Go's time.Parse(time.RFC3339, ...): an RFC 3339 instant.
-fn rfc3339_unix(value: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|at| at.timestamp())
+/// Native picker order (tui reset_credits.rs reset_credit_options). App-server
+/// rejects the whole listing on an invalid timestamp. For an automatic spend
+/// also require a named credit inside its own final half hour.
+fn first_available_credit(
+    listing: &ResetCreditListing,
+    spend_time: Option<Timestamp>,
+) -> Option<&ListedCredit> {
+    if listing.available_count <= 0 {
+        return None;
+    }
+    let mut choices = Vec::new();
+    for credit in &listing.credits {
+        Timestamp::parse(&credit.granted_at).ok()?;
+        let expires = credit
+            .expires_at
+            .as_deref()
+            .map(Timestamp::parse)
+            .transpose()
+            .ok()?;
+        if credit.status != "available" {
+            continue;
+        }
+        if let Some(now) = spend_time
+            && (credit.id.trim().is_empty()
+                || !expires.is_some_and(|end| {
+                    now < end && end <= now.add(minutes(EXPIRING_RESET_MINUTES))
+                }))
+        {
+            continue;
+        }
+        // A credit with no expiry sorts last. Ties keep upstream's order.
+        choices.push((expires.map_or(i64::MAX, |end| end.unix()), credit));
+    }
+    choices
+        .into_iter()
+        .min_by_key(|(end, _)| *end)
+        .map(|(_, credit)| credit)
 }
 
-/// The credit a native Codex's picker selects first: available credits sorted
-/// by expiry, a credit without one last, ties in upstream's order (tui
-/// reset_credits.rs reset_credit_options, a stable sort). "" means Codex would
-/// spend without naming a credit: the listing failed, or a timestamp in it did
-/// not parse (app-server rejects the whole listing then), or it offers nothing,
-/// and the picker falls back to an option without an id.
 pub fn native_reset_credit_choice(listing: &ResetCreditListing) -> String {
-    let mut available: Vec<(&str, i64)> = Vec::new();
-    for credit in &listing.credits {
-        if rfc3339_unix(&credit.granted_at).is_none() {
-            return String::new();
-        }
-        let expires = match &credit.expires_at {
-            Some(value) => match rfc3339_unix(value) {
-                Some(at) => at,
-                None => return String::new(),
-            },
-            None => i64::MAX,
-        };
-        if credit.status == "available" {
-            available.push((&credit.id, expires));
-        }
-    }
-    // The picker shows at most available_count credits.
-    if listing.available_count <= 0 || available.is_empty() {
-        return String::new();
-    }
-    available.sort_by_key(|(_, expires)| *expires);
-    available[0].0.to_string()
+    first_available_credit(listing, None)
+        .map(|c| c.id.clone())
+        .unwrap_or_default()
 }
 
 /// The picker's answer to no_credit for a named credit (tui
@@ -153,16 +163,29 @@ pub fn reset_credit_no_longer_available(outcome: &str, credit_id: &str) -> bool 
     ) && !credit_id.is_empty()
 }
 
+fn reset_identity(inner: &Inner, item: &Account) -> String {
+    let identity = inner.upstream_identity_key(item);
+    if identity.is_empty() {
+        format!("slot:{}", item.id)
+    } else {
+        identity
+    }
+}
+
 impl App {
-    /// Lists the account's credits as the picker does before a spend, with
-    /// the picker's timeout, and returns the credit it would select.
-    pub async fn choose_reset_credit(&self, account_id: &str, auth: &CodexAuthInfo) -> String {
+    /// The pinned app-server lists before spending (rate_limit_resets.rs).
+    /// An unavailable listing permits the manual picker's unnamed fallback only.
+    async fn list_reset_credits(
+        &self,
+        account_id: &str,
+        auth: &CodexAuthInfo,
+    ) -> Option<ResetCreditListing> {
         let call = OwnCall::ResetCredits(self.codex_backend_call(
             account_id,
             self.settings.codex_reset_credits_url(),
             auth,
         ));
-        let listed = tokio::time::timeout(RESET_CREDIT_DETAILS_TIMEOUT, async {
+        tokio::time::timeout(RESET_CREDIT_DETAILS_TIMEOUT, async {
             let response = self.send_own_call(&call).await.ok()?;
             if !response.status.is_success() {
                 return None;
@@ -173,20 +196,45 @@ impl App {
                 .ok()?;
             serde_json::from_slice::<ResetCreditListing>(&body).ok()
         })
-        .await;
-        match listed {
-            Ok(Some(listing)) => native_reset_credit_choice(&listing),
-            _ => String::new(),
-        }
+        .await
+        .ok()
+        .flatten()
     }
 
-    /// Spends one earned reset credit on an account. This is irreversible and
-    /// costs real entitlement, so it is never automatic: only an explicit
-    /// operator action reaches here.
-    ///
-    /// The redeem request id is generated per attempt and reused for nothing
-    /// else. A retry of the same logical attempt must carry the same id or
-    /// upstream would spend a second credit, so the caller owns it.
+    async fn spend_reset_attempt(
+        &self,
+        account_id: &str,
+        auth: &CodexAuthInfo,
+        pending: &mut PendingSpend,
+        credit_id: &str,
+        deadline: tokio::time::Instant,
+    ) -> Result<String, String> {
+        // Store the attempt before sending so a cancelled task or a lost answer
+        // leaves the same button/worker retry, as Codex's /usage "Try again".
+        let attempt = pending.get_or_insert_with(|| ResetCreditAttempt {
+            redeem_request_id: super::crypto::random_uuid(),
+            credit_id: credit_id.to_owned(),
+            at: Timestamp::now(),
+        });
+        attempt.at = Timestamp::now();
+        let until = deadline.min(tokio::time::Instant::now() + RESET_CREDIT_CONSUME_TIMEOUT);
+        let outcome = tokio::time::timeout_at(
+            until,
+            self.consume_codex_reset_credit(
+                account_id,
+                auth,
+                &attempt.redeem_request_id,
+                &attempt.credit_id,
+            ),
+        )
+        .await
+        .map_err(|_| "consume reset credit: context deadline exceeded".to_string())??;
+        *pending = None;
+        Ok(outcome)
+    }
+
+    /// The caller owns the idempotency key and the credit selection. The
+    /// expiry worker always supplies a freshly verified, nonempty credit id.
     pub async fn consume_codex_reset_credit(
         &self,
         account_id: &str,
@@ -252,12 +300,188 @@ impl App {
     }
 }
 
-/// The quota/reset-credit account action. Spending a credit is irreversible
-/// and consumes real entitlement, so it stays an explicit management action:
-/// never on the public dashboard, never automatic, and refused outright when
-/// the account has none.
+impl App {
+    /// Use the ordinary quota poll's cached expiry only to schedule a wake-up.
+    /// List and consume with the pinned Codex backend-client rate_limit_resets.rs
+    /// requests. A missing listing, changed expiry, or unnamed picker fallback
+    /// can never authorize an automatic spend.
+    async fn spend_expiring_reset(&self, id: &str, stop: &Cancel) -> bool {
+        let eligible = |inner: &Inner, item: &Account| {
+            item.enabled
+                && super::plan::is_codex_device_auth(item)
+                && !inner.pi_only(item)
+                && inner.has_usable_auth(item)
+        };
+        let (item, identity) = {
+            let inner = self.read();
+            let Some(item) = inner.account(id) else {
+                return false;
+            };
+            if !self.settings.auto_spend_expiring_resets
+                || !inner.upstream_enabled
+                || !eligible(&inner, item)
+            {
+                return false;
+            }
+            (item.clone(), reset_identity(&inner, item))
+        };
+        if self.credential_refused(&item) {
+            return false;
+        }
+        let Some(mut pending) = self.reset_attempts.try_begin(identity.clone()) else {
+            return false;
+        };
+        let deadline = tokio::time::Instant::now() + QUOTA_REFRESH_TIMEOUT;
+        let Ok(Ok(auth)) =
+            tokio::time::timeout_at(deadline, self.refreshed_codex_auth(&item)).await
+        else {
+            return false;
+        };
+        let Some(listing) = self.list_reset_credits(id, &auth).await else {
+            return false;
+        };
+        {
+            // An operator may disable, remove or re-sign the slot during the
+            // list. Leaving routing alone is fine: the credit still expires.
+            let inner = self.read();
+            if !inner.upstream_enabled
+                || !inner.account(id).is_some_and(|current| {
+                    eligible(&inner, current) && reset_identity(&inner, current) == identity
+                })
+            {
+                return false;
+            }
+        }
+        if stop.is_cancelled() || self.credential_refused(&item) {
+            return false;
+        }
+        let Some(credit) = first_available_credit(&listing, Some(Timestamp::now())) else {
+            return false;
+        };
+        if pending
+            .as_ref()
+            .is_some_and(|attempt| attempt.credit_id != credit.id)
+        {
+            // A manual retry may be unnamed or refer to another credit. Never
+            // replay it under the narrower expiry authorization.
+            return false;
+        }
+        match self
+            .spend_reset_attempt(id, &auth, &mut pending, &credit.id, deadline)
+            .await
+        {
+            Ok(outcome) => {
+                let (message, consumed) = super::quota::reset_credit_outcome_message(&outcome);
+                self.logger
+                    .printf(&format!("expiring reset credit: {message}"));
+                if consumed {
+                    // Count and windows may both have changed. Force the next
+                    // details read even if a new grant kept the count equal.
+                    if let Some(credits) = self
+                        .write()
+                        .state
+                        .quotas_mut()
+                        .get_mut(id)
+                        .and_then(|s| s.quota.as_mut())
+                        .and_then(|q| q.reset_credits.as_mut())
+                    {
+                        credits.details_observed_at = Timestamp::zero();
+                    }
+                    if self.refresh_account_quota(id).await.is_err() {
+                        self.logger
+                            .printf("quota refresh after automatic reset credit failed");
+                    }
+                }
+                consumed
+            }
+            Err(_) => {
+                self.logger.printf(
+                    "expiring reset credit: spend unconfirmed; retry after a fresh listing",
+                );
+                false
+            }
+        }
+    }
+
+    /// The worker tracks credit expiry independently of request traffic. An
+    /// account whose usage is repeatedly refreshed by placement may never be
+    /// due for a background quota poll during the credit's final half hour.
+    pub async fn run_expiring_resets(&self, stop: Cancel) {
+        let mut retry_at = HashMap::<String, i64>::new();
+        loop {
+            let now = Timestamp::now().unix();
+            retry_at.retain(|_, at| *at > now);
+            let (id, wake) = self.next_expiring_reset(now, &retry_at);
+            if let Some(id) = id {
+                if stop.is_cancelled() {
+                    return;
+                }
+                // A fresh listing can now reveal another expiring credit. A
+                // refusal (e.g. nothing_to_reset) gets one retry per minute.
+                let pause = if self.spend_expiring_reset(&id, &stop).await {
+                    1
+                } else {
+                    60
+                };
+                retry_at.insert(id, Timestamp::now().unix() + pause);
+            } else if !stop.sleep(wake).await {
+                return;
+            }
+        }
+    }
+
+    fn next_expiring_reset(
+        &self,
+        now: i64,
+        retry_at: &HashMap<String, i64>,
+    ) -> (Option<String>, Duration) {
+        // Recheck for newly added accounts or updated quotas at least twice a
+        // minute, and wake at the actual boundary for already known expiries.
+        let mut wake = now + 30;
+        let mut due = None;
+        let inner = self.read();
+        if self.settings.auto_spend_expiring_resets && inner.upstream_enabled {
+            for item in inner
+                .config
+                .accounts()
+                .iter()
+                .filter(|a| a.enabled && super::plan::is_codex_device_auth(a))
+            {
+                let credits = inner
+                    .state
+                    .quotas()
+                    .get(&item.id)
+                    .and_then(|s| s.quota.as_ref())
+                    .and_then(|q| q.reset_credits.as_ref());
+                let Some(expiry) = credits
+                    .filter(|c| c.available_count.unwrap_or_default() > 0)
+                    .and_then(|c| c.expires_at)
+                    .filter(|end| *end > now)
+                else {
+                    continue;
+                };
+                let start = (expiry - minutes(EXPIRING_RESET_MINUTES).num_seconds())
+                    .max(*retry_at.get(&item.id).unwrap_or(&0));
+                if start <= now {
+                    if due.is_none_or(|(prior, _)| expiry < prior) {
+                        due = Some((expiry, &item.id));
+                    }
+                } else {
+                    wake = wake.min(start);
+                }
+            }
+        }
+        (
+            due.map(|(_, id)| id.clone()),
+            Duration::from_secs((wake - now) as u64),
+        )
+    }
+}
+
+/// The manual action remains management-only. Unlike the expiry worker, an
+/// explicit press authorizes the native picker fallback when its listing fails.
 pub async fn handle_reset_credit(app: &App, id: &str, writer: &mut dyn ResponseWriter) {
-    let (item, available) = {
+    let (item, available, identity) = {
         let inner = app.read();
         let Some(item) = inner.account(id).cloned() else {
             write_openai_error(
@@ -276,7 +500,8 @@ pub async fn handle_reset_credit(app: &App, id: &str, writer: &mut dyn ResponseW
             .and_then(|quota| quota.reset_credits.as_ref())
             .and_then(|credits| credits.available_count)
             .unwrap_or_default();
-        (item, available)
+        let identity = reset_identity(&inner, &item);
+        (item, available, identity)
     };
     if !super::plan::is_codex_device_auth(&item) {
         write_openai_error(
@@ -296,6 +521,15 @@ pub async fn handle_reset_credit(app: &App, id: &str, writer: &mut dyn ResponseW
         );
         return;
     }
+    let Some(mut pending) = app.reset_attempts.try_begin(identity) else {
+        write_openai_error(
+            writer,
+            StatusCode::CONFLICT,
+            "reset_in_progress",
+            "a reset credit spend is already in progress for this account",
+        );
+        return;
+    };
     // One deadline covers the sign-in, the listing and the spend, as Go's
     // request context did; the listing and the spend also keep the picker's
     // own shorter timeouts.
@@ -313,39 +547,24 @@ pub async fn handle_reset_credit(app: &App, id: &str, writer: &mut dyn ResponseW
     // A retry after a failed attempt resends that attempt, as Codex's "Try
     // again" does; otherwise the credit is the one Codex's picker selects,
     // under a fresh key.
-    let resumed = app.reset_attempts.resume(&item.id, Timestamp::now());
-    let retrying = resumed.is_some();
-    let mut attempt = match resumed {
-        Some(attempt) => attempt,
-        None => {
-            let credit_id =
-                tokio::time::timeout_at(deadline, app.choose_reset_credit(&item.id, &auth))
-                    .await
-                    .unwrap_or_default();
-            ResetCreditAttempt {
-                redeem_request_id: super::crypto::random_uuid(),
-                credit_id,
-                at: Timestamp::now(),
-            }
-        }
+    let retrying = pending.is_some();
+    let credit_id = if let Some(attempt) = pending.as_ref() {
+        attempt.credit_id.clone()
+    } else {
+        tokio::time::timeout_at(deadline, app.list_reset_credits(&item.id, &auth))
+            .await
+            .ok()
+            .flatten()
+            .as_ref()
+            .map(native_reset_credit_choice)
+            .unwrap_or_default()
     };
-    attempt.at = Timestamp::now();
-    let consume_deadline = deadline.min(tokio::time::Instant::now() + RESET_CREDIT_CONSUME_TIMEOUT);
-    let consumed = tokio::time::timeout_at(
-        consume_deadline,
-        app.consume_codex_reset_credit(
-            &item.id,
-            &auth,
-            &attempt.redeem_request_id,
-            &attempt.credit_id,
-        ),
-    )
-    .await
-    .unwrap_or_else(|_| Err("consume reset credit: context deadline exceeded".to_string()));
-    let outcome = match consumed {
+    let outcome = match app
+        .spend_reset_attempt(&item.id, &auth, &mut pending, &credit_id, deadline)
+        .await
+    {
         Ok(outcome) => outcome,
         Err(error) => {
-            app.reset_attempts.keep(&item.id, attempt);
             app.logger.printf(&format!(
                 "reset credit consume failed for {} (retry={retrying}): {error}",
                 item.id
@@ -361,10 +580,8 @@ pub async fn handle_reset_credit(app: &App, id: &str, writer: &mut dyn ResponseW
             return;
         }
     };
-    // Any verdict ends the attempt: the next spend starts from the picker.
-    app.reset_attempts.clear(&item.id);
     let (mut message, consumed) = super::quota::reset_credit_outcome_message(&outcome);
-    if reset_credit_no_longer_available(&outcome, &attempt.credit_id) {
+    if reset_credit_no_longer_available(&outcome, &credit_id) {
         message = "That reset is no longer available. Refresh to see your current resets.";
     }
     // Refresh regardless of outcome. A successful reset changes the windows
@@ -427,3 +644,7 @@ pub async fn handle_quota_refresh(app: &App, id: &str, writer: &mut dyn Response
         body
     });
 }
+
+#[cfg(test)]
+#[path = "reset_credit_tests.rs"]
+mod tests;
