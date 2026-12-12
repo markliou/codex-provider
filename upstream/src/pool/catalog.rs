@@ -12,7 +12,7 @@ use super::proxy::parse_model;
 use serde::Serialize;
 use serde_json::Value;
 
-/// The current Codex model lineup (September 2026), ordered the way the
+/// The current Codex model lineup, ordered the way the
 /// picker should rank them. These are merged into the advertised catalog so a
 /// stock Codex client can select any current model without its requested
 /// model falling off this pool's catalog; a model missing here still works as
@@ -33,11 +33,13 @@ use serde_json::Value;
 /// file, not yet from upstream's own catalog. gpt-6.2-sol and gpt-6.2-astra
 /// came with Codex 0.169.1/0.170.0, whose bundled list ranks them first and
 /// second, and OpenAI's Codex models page lists both for ChatGPT sign-in
-/// (2026-11-19); they lead the lineup. Listing a retired
+/// (2026-11-19). GPT-6.3 Astra is available to 0.177.1 via remote model
+/// discovery; see the catalog entry below. Listing a retired
 /// model is worse than omitting it: a client picks it out of this catalog and
 /// every request dies at the gateway, which answers a model it cannot route
 /// with a 5xx that reads as an account failure.
 pub const DEFAULT_CODEX_MODEL_SLUGS: &[&str] = &[
+    "gpt-6.3-astra",
     "gpt-6.2-sol",
     "gpt-6.2-astra",
     "gpt-6-astra",
@@ -143,13 +145,14 @@ pub fn codex_model_in_family(model: &str, family: &str) -> bool {
 }
 
 /// Whether a model family documents the extended `max` tier: the gpt-6,
-/// gpt-6.1, gpt-6.2 and gpt-5.6 families; older families stop at xhigh. gpt-6.1 is its
+/// gpt-6.1, gpt-6.2 and gpt-5.6 families and gpt-6.3-astra; older families stop at xhigh. gpt-6.1 is its
 /// own family on purpose: a point release is not a hyphenated member of gpt-6,
 /// so gpt-6.1-sol would otherwise silently fall back to the low-xhigh range.
 pub fn codex_extended_reasoning_model(model: &str) -> bool {
     codex_model_in_family(model, "gpt-6")
         || codex_model_in_family(model, "gpt-6.1")
         || codex_model_in_family(model, "gpt-6.2")
+        || model == "gpt-6.3-astra"
         || codex_model_in_family(model, "gpt-5.6")
 }
 
@@ -183,6 +186,12 @@ pub fn codex_reasoning_levels_for_model(model: &str) -> Vec<ReasoningLevel> {
             description: "Deepest reasoning for ambiguous, high-value work",
         });
     }
+    if model == "gpt-6.3-astra" {
+        levels.push(ReasoningLevel {
+            effort: "persistent",
+            description: "Keep working on long-running tasks",
+        });
+    }
     levels
 }
 
@@ -214,11 +223,18 @@ fn bundled_models() -> &'static std::collections::HashMap<String, Value> {
         std::sync::OnceLock::new();
     MODELS.get_or_init(|| {
         let text = include_str!("../../vendor/codex/codex-rs/models-manager/models.json");
-        serde_json::from_str::<Value>(text)
+        let entries = serde_json::from_str::<Value>(text)
             .ok()
             .and_then(|catalog| catalog.get("models").and_then(Value::as_array).cloned())
-            .unwrap_or_default()
-            .into_iter()
+            .unwrap_or_default();
+        // 0.177.1 reads 6.3 Astra from a remote catalog. Supply OpenAI's public
+        // record from rust-v0.177.3 codex-rs/models-manager/models.json until
+        // the pinned bundle includes it. The bundle takes precedence on upgrade.
+        // The generic fallback would lose the model's tools and instructions.
+        let astra = serde_json::from_str(include_str!("gpt-6.3-astra.json"))
+            .unwrap_or_else(|err| panic!("invalid embedded GPT-6.3 Astra catalog entry: {err}"));
+        std::iter::once(astra)
+            .chain(entries)
             .filter_map(|entry| {
                 let slug = entry.get("slug")?.as_str()?.to_string();
                 Some((slug, entry))
@@ -497,6 +513,7 @@ mod tests {
     #[test]
     fn default_lineup_matches_what_upstream_still_serves() {
         let want = [
+            "gpt-6.3-astra",
             "gpt-6.2-sol",
             "gpt-6.2-astra",
             "gpt-6-astra",

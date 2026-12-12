@@ -1,9 +1,10 @@
 {
   "_comment": "Upstream event shapes as Codex itself parses them, at codexRelease. Every entry names the Codex file it comes from and a marker string that appears in that file verbatim; scripts/conformance/codex-conformance.sh check verifies the markers against the Codex source, and TestCodexUpstreamShapesClassifyAsCodexReadsThem verifies the pool's reading. Payloads are copied from Codex's own tests where one exists; entries with a note are built from Codex's parser where it has no test fixture. When codexRelease changes (it must equal the tag in upstream/Cargo.toml), re-run the check and add the shapes the new release parses.",
-  "codexRelease": "rust-v0.177.0",
+  "codexRelease": "rust-v0.177.1",
   "_ignoredComment": "Snake-case literals the conformance check finds in Codex's error parsers that are not error codes. Anything else it finds must appear as a failure code above.",
   "ignoredCodexLiterals": {
     "safety_buffering": "a response.metadata payload type, not an error; response.metadata is held before the commit point (see lifecycle)",
+    "safety_buffering_released": "a response.metadata payload that clears the client's buffering indicator (see lifecycle)",
     "organization_mismatch": "a reason in response.input_transformations (sse/responses.rs reasoning_removals, 0.170): Codex counts removed replayed reasoning for its metrics; not an error, and the pool relays it untouched",
     "end_user_mismatch": "a reason in response.input_transformations, as organization_mismatch",
     "model_mismatch": "a reason in response.input_transformations, as organization_mismatch",
@@ -905,9 +906,20 @@
     {
       "name": "stream response metadata",
       "source": "codex-rs/codex-api/src/sse/responses.rs",
-      "marker": "self.kind() != \"response.metadata\"",
+      "marker": "self.kind() == \"response.metadata\"",
       "event": {
         "type": "response.metadata"
+      }
+    },
+    {
+      "name": "stream safety buffering released",
+      "source": "codex-rs/core/tests/suite/safety_buffering.rs",
+      "marker": "\"metadata\": {\"type\": \"safety_buffering_released\"}",
+      "event": {
+        "type": "response.metadata",
+        "sequence_number": 2,
+        "response_id": "resp-1",
+        "metadata": {"type": "safety_buffering_released"}
       }
     },
     {

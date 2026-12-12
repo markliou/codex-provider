@@ -4161,6 +4161,7 @@ fn parse_model_reads_tier_suffixes() {
         ("gpt-5.4(high)", "gpt-5.4", "high"),
         ("gpt-5.4(none)", "gpt-5.4", "none"),
         ("gpt-5.6-sol(ultra)", "gpt-5.6-sol", "ultra"),
+        ("gpt-6.3-astra(persistent)", "gpt-6.3-astra", "persistent"),
         ("gpt-5.6-sol(max)", "gpt-5.6-sol", "max"),
         ("gpt-5.4(unknown)", "gpt-5.4(unknown)", ""),
         ("gpt-5.4", "gpt-5.4", ""),
@@ -5920,7 +5921,7 @@ fn routing_identity_and_capacity_allowance_agree() {
 async fn codex_model_catalog_advertises_reasoning_capabilities() {
     let (app, _dir) = arc_app(Vec::new());
     app.write().config.default_model = "gpt-5.5(xhigh)".into();
-    let request = Request::test(Method::GET, "/v1/models?client_version=0.142.4", "")
+    let request = Request::test(Method::GET, "/v1/models?client_version=0.177.1", "")
         .with_header("authorization", "Bearer client-key");
     let result = serve(&app, request).await;
     assert_eq!(
@@ -5932,6 +5933,18 @@ async fn codex_model_catalog_advertises_reasoning_capabilities() {
     let payload: serde_json::Value = serde_json::from_slice(&result.body).unwrap_or_default();
     let models = payload["models"].as_array().cloned().unwrap_or_default();
     assert!(!models.is_empty(), "Codex model catalog is empty");
+    let astra = models
+        .iter()
+        .find(|model| model["slug"] == "gpt-6.3-astra")
+        .unwrap_or_else(|| panic!("Codex picker omitted GPT-6.3 Astra"));
+    assert_eq!(astra["visibility"], "list");
+    assert_eq!(astra["use_responses_lite"], true);
+    assert_eq!(astra["tool_mode"], "code_mode_only");
+    assert!(
+        astra["supported_reasoning_levels"]
+            .as_array()
+            .is_some_and(|levels| levels.iter().any(|level| level["effort"] == "persistent"))
+    );
     let model = models
         .iter()
         .find(|model| model["slug"] == "gpt-5.5")
@@ -6012,12 +6025,36 @@ async fn codex_model_catalog_advertises_reasoning_capabilities() {
         !result.body_string().contains("gpt-5.5(xhigh)"),
         "Codex model catalog exposed legacy reasoning suffix"
     );
+    let legacy = serve(
+        &app,
+        Request::test(Method::GET, "/v1/models?client_version=0.142.4", "")
+            .with_header("authorization", "Bearer client-key"),
+    )
+    .await;
+    let legacy_payload: serde_json::Value =
+        serde_json::from_slice(&legacy.body).unwrap_or_default();
+    let legacy_models = legacy_payload["models"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing legacy catalog"));
+    assert!(legacy_models.iter().any(|entry| entry["slug"] == "gpt-5.5"));
+    assert!(
+        legacy_models
+            .iter()
+            .all(|entry| entry["slug"] != "gpt-6.3-astra")
+    );
     let generic = serve(
         &app,
         Request::test(Method::GET, "/v1/models", "")
             .with_header("authorization", "Bearer client-key"),
     )
     .await;
+    let generic_payload: serde_json::Value =
+        serde_json::from_slice(&generic.body).unwrap_or_default();
+    assert!(
+        generic_payload["data"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| entry["id"] == "gpt-6.3-astra"))
+    );
     assert!(
         generic.body_string().contains("gpt-5.5(xhigh)"),
         "generic model list lost legacy reasoning alias compatibility"

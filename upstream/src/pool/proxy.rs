@@ -214,7 +214,8 @@ pub fn parse_model(value: &str) -> (String, String) {
         if matches!(
             tier,
             "none" | "auto" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-        ) {
+        ) || (tier == "persistent" && &value[..start] == "gpt-6.3-astra")
+        {
             return (value[..start].to_string(), tier.to_string());
         }
     }

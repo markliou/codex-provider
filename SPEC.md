@@ -219,7 +219,7 @@ The service must refuse to start when:
 
 Pool sends each device-auth request to the Codex backend itself, so the upstream request is the one a native Codex CLI sends (see 6.2.2). A bundled CLIProxyAPI sidecar was the gateway until it was measured rewriting what Codex sent: it dropped `Thread-Id`, `Session-Id` and `X-Codex-Window-ID`, replaced them with its own `session_id`, dropped the upstream `X-Codex-Turn-State` response header, and injected an `image_generation` tool and an empty `instructions` field that a native Codex request does not carry. It stayed selectable as a fallback while this direct gateway proved itself, then was removed (issue #32); it remains in the repository history. A sidecar must not be reintroduced: any gateway between the pool and upstream has to forward what Codex sent, which is why the pool sends with Codex's own clients.
 
-The pool is one Rust process (`upstream/`, the binary installed as `codex-pool`), built from Codex's own `codex-http-client` and `codex-websocket-client` crates at the Codex release the pool targets (currently `rust-v0.177.0`), with `Cargo.lock` seeded from that release so reqwest, hyper, h2, native-tls and the vendored OpenSSL resolve to the same versions, compiled for musl with the same Rust toolchain. Every upstream request leaves through those clients; their TLS ClientHello (JA4), HTTP/2 SETTINGS, header order, and zstd request compression (level 3, Responses requests only, not compaction) were measured equal to a native Codex CLI of that release. Like Codex since 0.171, those clients ask for gzip- or zstd-compressed answers and decode them; the client gets the decoded answer, without a `Content-Encoding`. A fresh client is built for every request and a fresh connector for every WebSocket, as Codex does, so every request opens its own connection with a full TLS handshake, never reusing a connection or resuming a TLS session; Cloudflare infrastructure cookies stay process-global, as in Codex itself. A request that cannot reach upstream is handled as a transport failure. Pool also sets the `version` header a native Codex sends to the Codex backend, from the client's `codex*/<version>` User-Agent product token.
+The pool is one Rust process (`upstream/`, the binary installed as `codex-pool`), built from Codex's own `codex-http-client` and `codex-websocket-client` crates at the Codex release the pool targets (currently `rust-v0.177.1`), with `Cargo.lock` seeded from that release so reqwest, hyper, h2, native-tls and the vendored OpenSSL resolve to the same versions, compiled for musl with the same Rust toolchain. Every upstream request leaves through those clients; their TLS ClientHello (JA4), HTTP/2 SETTINGS, header order, and zstd request compression (level 3, Responses requests only, not compaction) were measured equal to a native Codex CLI of that release. Like Codex since 0.171, those clients ask for gzip- or zstd-compressed answers and decode them; the client gets the decoded answer, without a `Content-Encoding`. A fresh client is built for every request and a fresh connector for every WebSocket, as Codex does, so every request opens its own connection with a full TLS handshake, never reusing a connection or resuming a TLS session; Cloudflare infrastructure cookies stay process-global, as in Codex itself. A request that cannot reach upstream is handled as a transport failure. Pool also sets the `version` header a native Codex sends to the Codex backend, from the client's `codex*/<version>` User-Agent product token.
 
 Until the Rust port (`RUST_PORT.md`, kept as its record) a Go pool made every decision and this Rust code was only its loopback transport (`/forward`, `/ws`, `/own`, `/classify` on `127.0.0.1:8320`) and front door on the public address. That split is gone: the same process binds `CODEX_POOL_ADDR` (default `:8317`; a non-loopback address needs `CODEX_POOL_ALLOW_REMOTE_ADMIN=true`), routes, and sends, and nothing may grow a second decider beside it again. A client's `X-Codex-Pool-Peer` header, which the front door used to set, is removed from every request before any handler sees it and believed only from a loopback connection, so no client can claim a loopback address for the loopback-only `/internal/inflight` or the admin login lockout.
 
@@ -558,18 +558,24 @@ Optional hidden models must include:
 
 #### 5.2.1 Built-in Codex model lineup
 
-The advertised catalog must always include the current Codex model lineup in addition to the configured default model, per-account `allowedModels`, and aliases. As of September 2026 that lineup, in picker order, is:
+The advertised catalog includes the current Codex lineup, the configured default model, per-account `allowedModels`, and aliases. The configured default ranks first. As of December 2026 the built-in lineup has the following order.
 
 ```text
+gpt-6.3-astra
+gpt-6.2-sol
+gpt-6.2-astra
 gpt-6-astra
 gpt-6.1-sol
 gpt-6-sol
 gpt-6-luna
 gpt-5.6-sol
+gpt-6.1-terra
 gpt-5.6-terra
 gpt-5.6-luna
 gpt-5.5
 ```
+
+Codex 0.177.1 discovers GPT-6.3 Astra through a remote catalog. The generic `/v1/models` list and the Codex picker for clients 0.177.1 or newer include `gpt-6.3-astra`. Older Codex clients receive their previous lineup so they can still decode the entire response. The Codex picker receives the published entry from `rust-v0.177.3` (`codex-rs/models-manager/models.json`), including its instructions, Responses Lite settings and reasoning efforts through `persistent`. When the pinned bundle includes this slug its entry takes precedence. The native endpoint continues to return the serving account's upstream catalog.
 
 `gpt-6-sol` and `gpt-6-luna` (released 2026-09-22) succeed their `gpt-5.6` counterparts and rank above them; the `gpt-5.6` models remain listed while upstream still serves them. There is no `gpt-6-terra`. `gpt-6.1-sol` (released 2026-09-29) upgrades `gpt-6-sol` and ranks directly under `gpt-6-astra`; `gpt-6-sol` stays listed while upstream still serves it. There is no `gpt-6.1-astra`. Only models upstream still serves are listed: `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.3-codex-spark` and `gpt-5.2-codex` are retired and must not be advertised.
 
@@ -595,7 +601,7 @@ reports no meters at all and falls back to plain selection rather than failing
 closed. An exhausted meter blocks its own model on that account by the same name
 match, and never blocks any other model. Catalog `priority` ranks the configured default model first, then the lineup above, then operator-configured extras.
 
-Reasoning levels are per model family: the `gpt-6`, `gpt-6.1` and `gpt-5.6` families additionally advertise `max` and `ultra`, with two exceptions that advertise `max` only: `gpt-6-luna`, which upstream documents up to `max` but not `ultra`, and the `gpt-6.1` family, whose `ultra` support upstream lists as coming later. A point release such as `gpt-6.1` is its own family, not a member of `gpt-6`. Older families must stay at `low`–`xhigh` so the client cannot submit an effort upstream rejects. The extended tiers are gated by family membership rather than an exact slug list, so a new sibling in a documented family is covered without a code change while any other family stays conservative. Membership requires a family boundary: the family slug itself, or a slug continuing with a hyphen. A bare textual prefix is not membership, or an unrelated slug such as `gpt-60-legacy` would inherit capabilities its upstream never promised.
+Reasoning levels are per model family: the `gpt-6`, `gpt-6.1`, `gpt-6.2` and `gpt-5.6` families additionally advertise `max` and `ultra`, with two exceptions that advertise `max` only: `gpt-6-luna`, which upstream documents up to `max` but not `ultra`, and the `gpt-6.1` family, whose `ultra` support upstream lists as coming later. A point release such as `gpt-6.1` is its own family, not a member of `gpt-6`. Older families must stay at `low`–`xhigh` so the client cannot submit an effort upstream rejects. The extended tiers are gated by family membership rather than an exact slug list, so a new sibling in a documented family is covered without a code change while any other family stays conservative. Membership requires a family boundary: the family slug itself, or a slug continuing with a hyphen. A bare textual prefix is not membership, or an unrelated slug such as `gpt-60-legacy` would inherit capabilities its upstream never promised.
 
 ### 5.3 Thinking tier model suffix
 
@@ -626,6 +632,7 @@ high
 xhigh
 max
 ultra
+persistent (gpt-6.3-astra)
 ```
 
 `max` and `ultra` are only advertised as catalog capability for the families listed in 5.2.1, but remain accepted as request-input suffixes for any model; upstream is the authority on whether the effort is valid.

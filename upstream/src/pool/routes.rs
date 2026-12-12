@@ -708,7 +708,8 @@ fn handle_current_status(app: &App, request: &Request, writer: &mut dyn Response
 fn handle_models(app: &App, request: &Request, writer: &mut dyn ResponseWriter) {
     let inner = app.read();
     let models = inner.models();
-    if !query_param(&request.query, "client_version").is_empty() {
+    let client_version = query_param(&request.query, "client_version");
+    if !client_version.is_empty() {
         // Codex decodes this endpoint with its remote-model schema, not the
         // loose OpenAI model-list shape below. Keep reasoning effort as
         // structured model capability metadata and collapse legacy
@@ -716,7 +717,15 @@ fn handle_models(app: &App, request: &Request, writer: &mut dyn ResponseWriter) 
         // capability fields makes the model manager retry during app-server
         // startup and can starve unrelated MCP app initialization until it
         // times out.
-        let catalog = inner.codex_model_catalog_json(&models);
+        let mut catalog = inner.codex_model_catalog_json(&models);
+        // Older Codex decoders (e.g. 0.142.4 protocol/src/openai_models.rs)
+        // reject the whole catalog on Astra's audio modality. OpenAI documents
+        // 0.177.1 as the first supported CLI for GPT-6.3 Astra with ChatGPT.
+        if !semver::Version::parse(&client_version)
+            .is_ok_and(|version| version >= semver::Version::new(0, 177, 1))
+        {
+            catalog.retain(|entry| entry["slug"] != "gpt-6.3-astra");
+        }
         drop(inner);
         write_json(
             writer,

@@ -117,6 +117,7 @@ model_provider = "codex-pool"
 name = "Codex Pool app-server integration test"
 base_url = "http://codex-pool:8317/v1"
 wire_api = "responses"
+model_catalog_url = "http://codex-pool:8317/v1/models"
 auth = { command = "/bin/echo", args = ["$CODEX_POOL_API_KEY"] }
 EOF
 {
@@ -136,6 +137,9 @@ if [ "$APP_SERVER_STATUS" -ne 0 ] && [ "$APP_SERVER_STATUS" -ne 124 ]; then
 fi
 printf "%s\n" "$APP_SERVER_OUTPUT" | grep -F '"id":1' >/dev/null
 printf "%s\n" "$APP_SERVER_OUTPUT" | grep -F '"model":"gpt-test"' >/dev/null
+# GPT-6.3 Astra is absent from 0.177.1's bundled fallback. Its presence in
+# model/list proves the pinned CLI can decode and select the pool's entry.
+printf "%s\n" "$APP_SERVER_OUTPUT" | grep -F '"model":"gpt-6.3-astra"' >/dev/null
 if printf "%s\n" "$APP_SERVER_OUTPUT" | grep -F "failed to decode models response" >/dev/null; then
   printf "%s\n" "Codex app-server rejected the provider model catalog." >&2
   exit 1
